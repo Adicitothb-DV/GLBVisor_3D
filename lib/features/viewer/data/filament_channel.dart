@@ -1,0 +1,381 @@
+import 'package:flutter/services.dart';
+
+import 'picked_file.dart';
+
+/// Codigos de error que envia el lado nativo. Deben coincidir con
+/// `ViewerErrorCodes.kt`.
+abstract final class ViewerErrorCodes {
+  static const String loadFailed = 'load_failed';
+  static const String unsupportedExtension = 'unsupported_extension';
+  static const String outOfMemory = 'out_of_memory';
+  static const String engineError = 'engine_error';
+  static const String loadCancelled = 'load_cancelled';
+  static const String invalidArgs = 'invalid_args';
+
+  // Validacion del contenedor GLB y lectura del archivo.
+  static const String notGlb = 'not_glb';
+  static const String unsupportedVersion = 'unsupported_version';
+  static const String truncated = 'truncated';
+  static const String tooLarge = 'too_large';
+  static const String readFailed = 'read_failed';
+}
+
+/// Error del visor nativo con un codigo estable y un mensaje legible.
+class FilamentException implements Exception {
+  const FilamentException(this.code, this.message);
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => 'FilamentException($code): $message';
+}
+
+/// Estado interno del visor nativo. Se usa solo en el panel de diagnostico
+/// temporal de la pantalla "Viewer Test".
+class ViewerDiagnostics {
+  const ViewerDiagnostics({
+    this.viewerCreated = false,
+    this.filamentVersion = '—',
+    this.backend = '—',
+    this.gpu = '—',
+    this.widthPx = 0,
+    this.heightPx = 0,
+    this.viewport = '—',
+    this.frames = 0,
+    this.beginFrameTrue = 0,
+    this.beginFrameFalse = 0,
+    this.modelLoaded = false,
+    this.iblLoaded = false,
+    this.iblEnabled = true,
+    this.msaa = false,
+    this.autoRotate = false,
+    this.clearColorArgb = 0,
+    this.lastError,
+    this.entities = 0,
+    this.renderables = 0,
+    this.sceneEntities = 0,
+    this.renderableDetail,
+    this.materialCount = 0,
+    this.boxBefore,
+    this.boxAfter,
+    this.transformApplied = false,
+    this.loadProgress = 0,
+    this.camera = '—',
+    this.cameraDistance = 0,
+    this.nearPlane = 0,
+    this.farPlane = 0,
+    this.fovDegrees = 0,
+    this.aspect = 0,
+    this.lightCount = 0,
+    this.sunIntensity = 0,
+    this.cullingDisabled = false,
+    this.iblMode = '—',
+    this.iblIntensity = 0,
+    this.iblError,
+    this.surfaceSource = '—',
+    this.pixelMeasured = false,
+    this.pixelTotal = 0,
+    this.pixelDifferent = 0,
+    this.pixelCenterHex = '—',
+    this.pixelAverageHex = '—',
+    this.pixelBackgroundHex = '—',
+    this.pixelError,
+  });
+
+  factory ViewerDiagnostics.fromMap(Map<Object?, Object?> map) {
+    return ViewerDiagnostics(
+      viewerCreated: _bool(map['viewerCreated']),
+      filamentVersion: _text(map['filamentVersion'], '—'),
+      backend: _text(map['backend'], '—'),
+      gpu: _text(map['gpu'], '—'),
+      widthPx: _int(map['widthPx']),
+      heightPx: _int(map['heightPx']),
+      viewport: _text(map['viewport'], '—'),
+      frames: _int(map['frames']),
+      beginFrameTrue: _int(map['beginFrameTrue']),
+      beginFrameFalse: _int(map['beginFrameFalse']),
+      modelLoaded: _bool(map['modelLoaded']),
+      iblLoaded: _bool(map['iblLoaded']),
+      iblEnabled: map['iblEnabled'] is bool ? map['iblEnabled']! as bool : true,
+      msaa: _bool(map['msaa']),
+      autoRotate: _bool(map['autoRotate']),
+      clearColorArgb: _int(map['clearColorArgb']),
+      lastError: _nullableText(map['lastError']),
+      entities: _int(map['entities']),
+      renderables: _int(map['renderables']),
+      sceneEntities: _int(map['sceneEntities']),
+      renderableDetail: _nullableText(map['renderableDetail']),
+      materialCount: _int(map['materialCount']),
+      boxBefore: _nullableText(map['boxBefore']),
+      boxAfter: _nullableText(map['boxAfter']),
+      transformApplied: _bool(map['transformApplied']),
+      loadProgress: _double(map['loadProgress']),
+      camera: _text(map['camera'], '—'),
+      cameraDistance: _double(map['cameraDistance']),
+      nearPlane: _double(map['nearPlane']),
+      farPlane: _double(map['farPlane']),
+      fovDegrees: _double(map['fovDegrees']),
+      aspect: _double(map['aspect']),
+      lightCount: _int(map['lightCount']),
+      sunIntensity: _double(map['sunIntensity']),
+      cullingDisabled: _bool(map['cullingDisabled']),
+      iblMode: _text(map['iblMode'], '—'),
+      iblIntensity: _double(map['iblIntensity']),
+      iblError: _nullableText(map['iblError']),
+      surfaceSource: _text(map['surfaceSource'], '—'),
+      pixelMeasured: _bool(map['pixelMeasured']),
+      pixelTotal: _int(map['pixelTotal']),
+      pixelDifferent: _int(map['pixelDifferent']),
+      pixelCenterHex: _text(map['pixelCenterHex'], '—'),
+      pixelAverageHex: _text(map['pixelAverageHex'], '—'),
+      pixelBackgroundHex: _text(map['pixelBackgroundHex'], '—'),
+      pixelError: _nullableText(map['pixelError']),
+    );
+  }
+
+  final bool viewerCreated;
+  final String filamentVersion;
+  final String backend;
+
+  /// GPU y version de OpenGL ES leidas de un contexto EGL temporal.
+  final String gpu;
+  final int widthPx;
+  final int heightPx;
+
+  /// Viewport de Filament: origen y tamano en pixeles.
+  final String viewport;
+  final int frames;
+
+  /// Frames en los que renderer.beginFrame devolvio true.
+  final int beginFrameTrue;
+
+  /// Frames en los que renderer.beginFrame devolvio false.
+  final int beginFrameFalse;
+  final bool modelLoaded;
+  final bool iblLoaded;
+
+  /// El IBL esta aplicado a la escena (se puede apagar con la prueba).
+  final bool iblEnabled;
+  final bool msaa;
+  final bool autoRotate;
+  final int clearColorArgb;
+  final String? lastError;
+
+  /// Entidades del asset y renderables que contiene.
+  final int entities;
+  final int renderables;
+  final int sceneEntities;
+
+  /// Datos por renderable: capa, culling, primitivas y material.
+  final String? renderableDetail;
+  final int materialCount;
+
+  /// Caja del modelo antes y despues del escalado de encuadre.
+  final String? boxBefore;
+  final String? boxAfter;
+  final bool transformApplied;
+  final double loadProgress;
+
+  /// Camara: ojo, objetivo, distancia, planos y campo de vision.
+  final String camera;
+  final double cameraDistance;
+  final double nearPlane;
+  final double farPlane;
+  final double fovDegrees;
+  final double aspect;
+
+  final int lightCount;
+  final double sunIntensity;
+
+  /// El culling esta apagado en todos los renderables.
+  final bool cullingDisabled;
+  final String iblMode;
+  final double iblIntensity;
+  final String? iblError;
+
+  /// Origen de la superficie: "producer" o "surfaceTexture".
+  final String surfaceSource;
+
+  /// Medicion de pixeles del ultimo frame leido.
+  final bool pixelMeasured;
+  final int pixelTotal;
+  final int pixelDifferent;
+  final String pixelCenterHex;
+  final String pixelAverageHex;
+  final String pixelBackgroundHex;
+  final String? pixelError;
+
+  /// Color de limpieza que recibio el lado nativo, como #AARRGGBB.
+  String get clearColorHex =>
+      '#${clearColorArgb.toUnsigned(32).toRadixString(16).padLeft(8, '0').toUpperCase()}';
+
+  static bool _bool(Object? value) => value is bool && value;
+
+  static int _int(Object? value) => value is num ? value.toInt() : 0;
+
+  static double _double(Object? value) => value is num ? value.toDouble() : 0;
+
+  static String _text(Object? value, String fallback) {
+    final String? text = _nullableText(value);
+    return text ?? fallback;
+  }
+
+  static String? _nullableText(Object? value) {
+    if (value is! String) return null;
+    final String trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+}
+
+/// Envoltura tipada del MethodChannel "glbvisor/viewer".
+class FilamentChannel {
+  const FilamentChannel();
+
+  static const MethodChannel _channel = MethodChannel('glbvisor/viewer');
+
+  /// La app ya estaba abierta y otra app pidio abrir un .glb.
+  static void setFileOpenedHandler(
+    Future<Object?> Function(MethodCall call)? handler,
+  ) {
+    _channel.setMethodCallHandler(handler);
+  }
+
+  /// Abre el selector del sistema. Devuelve null si el usuario cancela.
+  Future<PickedFile?> pickFile() async {
+    final Object? raw = await _invokeRaw('pickFile');
+    return PickedFile.fromMap(raw);
+  }
+
+  /// Archivo con el que arranco la app ("Abrir con..." en frio).
+  Future<PickedFile?> getInitialFile() async {
+    final Object? raw = await _invokeRaw('getInitialFile');
+    return PickedFile.fromMap(raw);
+  }
+
+  /// Carga un GLB del telefono. Los bytes no pasan por el canal.
+  Future<void> loadModelUri(String uri) {
+    return _invoke<void>('loadModelUri', <String, Object?>{'uri': uri});
+  }
+
+  Future<int> createViewer({
+    required int widthPx,
+    required int heightPx,
+    required int clearColorArgb,
+    bool msaa = true,
+  }) async {
+    final int? id = await _invoke<int>('createViewer', <String, Object?>{
+      'widthPx': widthPx,
+      'heightPx': heightPx,
+      'clearColorArgb': clearColorArgb,
+      'msaa': msaa,
+    });
+    if (id == null) {
+      throw const FilamentException(
+        ViewerErrorCodes.engineError,
+        'El visor no devolvio un textureId.',
+      );
+    }
+    return id;
+  }
+
+  Future<void> resize({required int widthPx, required int heightPx}) {
+    return _invoke<void>('resize', <String, Object?>{
+      'widthPx': widthPx,
+      'heightPx': heightPx,
+    });
+  }
+
+  Future<void> loadModelAsset(String assetPath) {
+    return _invoke<void>('loadModelAsset', <String, Object?>{
+      'assetPath': assetPath,
+    });
+  }
+
+  Future<void> setAutoRotate(bool enabled) {
+    return _invoke<void>('setAutoRotate', <String, Object?>{
+      'enabled': enabled,
+    });
+  }
+
+  Future<void> setClearColor(int argb) {
+    return _invoke<void>('setClearColor', <String, Object?>{'argb': argb});
+  }
+
+  /// Cambia el origen de la superficie nativa y devuelve el nuevo textureId.
+  Future<int> setTextureSource(String source) async {
+    final int? id = await _invoke<int>('setTextureSource', <String, Object?>{
+      'source': source,
+    });
+    if (id == null) {
+      throw const FilamentException(
+        ViewerErrorCodes.engineError,
+        'El visor no devolvio un textureId al cambiar la textura.',
+      );
+    }
+    return id;
+  }
+
+  /// Pide al visor que lea el frame y cuente los pixeles que no son fondo.
+  Future<void> measurePixels() {
+    return _invoke<void>('measurePixels');
+  }
+
+  /// Prueba de aislamiento: "culling", "sun" o "ibl".
+  Future<void> probeToggle(String probe) {
+    return _invoke<void>('probeToggle', <String, Object?>{'probe': probe});
+  }
+
+  Future<ViewerDiagnostics> getDiagnostics() async {
+    final Map<Object?, Object?>? raw = await _invoke<Map<Object?, Object?>>(
+      'getDiagnostics',
+    );
+    return ViewerDiagnostics.fromMap(raw ?? const <Object?, Object?>{});
+  }
+
+  Future<void> dispose() {
+    return _invoke<void>('dispose');
+  }
+
+  Future<T?> _invoke<T>(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, arguments);
+    } on PlatformException catch (error) {
+      throw FilamentException(error.code, error.message ?? 'Sin detalle.');
+    } on MissingPluginException {
+      throw const FilamentException(
+        ViewerErrorCodes.engineError,
+        'El visor nativo no esta disponible en esta compilacion.',
+      );
+    } on TypeError catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.engineError,
+        'Respuesta inesperada del visor nativo: $error',
+      );
+    }
+  }
+
+  Future<Object?> _invokeRaw(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    try {
+      return await _channel.invokeMethod<Object?>(method, arguments);
+    } on PlatformException catch (error) {
+      throw FilamentException(error.code, error.message ?? 'Sin detalle.');
+    } on MissingPluginException {
+      throw const FilamentException(
+        ViewerErrorCodes.engineError,
+        'El visor nativo no esta disponible en esta compilacion.',
+      );
+    } on TypeError catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.engineError,
+        'Respuesta inesperada del visor nativo: $error',
+      );
+    }
+  }
+}
