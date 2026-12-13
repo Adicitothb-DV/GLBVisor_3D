@@ -1,0 +1,516 @@
+package com.glbvisor.glbvisor.viewer
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.util.Log
+import android.view.Surface
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
+import java.util.concurrent.Executors
+import kotlin.math.max
+
+/**
+ * Une Flutter y Filament:
+ * - La textura y su Surface se tocan solo en el hilo principal.
+ * - Todas las llamadas a Filament ocurren en "glbvisor-render".
+ * - La lectura y validacion del GLB ocurren en un executor de IO.
+ *
+ * La textura es de tipo "producer" (SurfaceProducer, el camino normal de
+ * Flutter) o "surfaceTexture" (SurfaceTexture clasico). La segunda existe como
+ * prueba de aislamiento temporal: si el modelo no aparece con una, se puede
+ * cambiar a la otra sin salir de la pantalla.
+ */
+internal class ViewerSession(
+    private val context: Context,
+    private val textureRegistry: TextureRegistry,
+) {
+    companion object {
+        private const val TAG = "GlbVisor"
+        const val SOURCE_PRODUCER = "producer"
+        const val SOURCE_SURFACE_TEXTURE = "surfaceTexture"
+
+        /** Pruebas de aislamiento aceptadas por el canal. */
+        val PROBES = setOf(
+            FilamentRenderer.PROBE_CULLING,
+            FilamentRenderer.PROBE_SUN,
+            FilamentRenderer.PROBE_IBL,
+        )
+    }
+
+    /** Una textura de Flutter con la Surface que Filament dibuja. */
+    private class SurfaceSlot(
+        val source: String,
+        val textureId: Long,
+        val surface: Surface,
+        val producer: TextureRegistry.SurfaceProducer?,
+        val textureEntry: TextureRegistry.SurfaceTextureEntry?,
+        val ownsSurface: Boolean,
+    ) {
+        fun release() {
+            if (producer != null) {
+                try {
+                    producer.setCallback(null)
+                } catch (_: Throwable) {
+                    // La surface ya puede estar liberada.
+                }
+                try {
+                    producer.release()
+                } catch (_: Throwable) {
+                    // Ignorar.
+                }
+            }
+            if (textureEntry != null) {
+                try {
+                    textureEntry.release()
+                } catch (_: Throwable) {
+                    // Ignorar.
+                }
+            }
+            if (ownsSurface) {
+                try {
+                    surface.release()
+                } catch (_: Throwable) {
+                    // Ignorar.
+                }
+            }
+        }
+    }
+
+    /** Resuelve las rutas reales de los assets de Flutter (flutter_assets/...). */
+    private val flutterAssets = FlutterAssets(context.applicationContext)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val renderThread = HandlerThread("glbvisor-render").apply { start() }
+    private val renderHandler = Handler(renderThread.looper)
+    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "glbvisor-io")
+    }
+
+    private var slot: SurfaceSlot? = null
+    private var widthPx = 1
+    private var heightPx = 1
+
+    @Volatile
+    private var renderer: FilamentRenderer? = null
+    private var textureId: Long = -1L
+    private var disposed = false
+
+    private var pendingCreate: MethodChannel.Result? = null
+    private var pendingLoad: MethodChannel.Result? = null
+
+    @Volatile
+    private var loadToken: Any? = null
+
+    private val surfaceCallback = object : TextureRegistry.SurfaceProducer.Callback {
+        override fun onSurfaceAvailable() {
+            if (disposed) return
+            val producer = slot?.producer ?: return
+            val surface = try {
+                producer.getSurface()
+            } catch (error: Throwable) {
+                Log.e(TAG, "No se pudo obtener la surface", error)
+                return
+            }
+            val width = producer.width
+            val height = producer.height
+            renderHandler.post { renderer?.onSurfaceAvailable(surface, width, height) }
+        }
+
+        override fun onSurfaceCleanup() {
+            if (disposed) return
+            Log.w(TAG, "Flutter libero la surface de la textura")
+            renderHandler.post { renderer?.onSurfaceDestroyed() }
+        }
+    }
+
+    /** Crea una textura y su Surface. Se llama en el hilo principal. */
+    private fun createSlot(source: String, width: Int, height: Int): SurfaceSlot {
+        if (source == SOURCE_SURFACE_TEXTURE) {
+            val entry = textureRegistry.createSurfaceTexture()
+            try {
+                val texture = entry.surfaceTexture()
+                texture.setDefaultBufferSize(width, height)
+                return SurfaceSlot(
+                    source = SOURCE_SURFACE_TEXTURE,
+                    textureId = entry.id(),
+                    surface = Surface(texture),
+                    producer = null,
+                    textureEntry = entry,
+                    ownsSurface = true,
+                )
+            } catch (error: Throwable) {
+                entry.release()
+                throw error
+            }
+        }
+
+        val producer = textureRegistry.createSurfaceProducer()
+        producer.setSize(width, height)
+        producer.setCallback(surfaceCallback)
+        val surface = producer.getSurface()
+            ?: throw IllegalStateException("La textura no entrego una Surface.")
+        return SurfaceSlot(
+            source = SOURCE_PRODUCER,
+            textureId = producer.id(),
+            surface = surface,
+            producer = producer,
+            textureEntry = null,
+            ownsSurface = false,
+        )
+    }
+
+    fun create(
+        widthPx: Int,
+        heightPx: Int,
+        clearColorArgb: Int,
+        msaaEnabled: Boolean,
+        result: MethodChannel.Result,
+    ) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        if (slot != null) {
+            result.success(textureId)
+            return
+        }
+        if (pendingCreate != null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor se esta creando.", null)
+            return
+        }
+
+        this.widthPx = max(1, widthPx)
+        this.heightPx = max(1, heightPx)
+        val created = try {
+            createSlot(SOURCE_PRODUCER, this.widthPx, this.heightPx)
+        } catch (error: Throwable) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "No se pudo crear la textura: ${error.javaClass.simpleName}: " +
+                    (error.message ?: "sin mensaje"),
+                null,
+            )
+            return
+        }
+        slot = created
+        textureId = created.textureId
+        pendingCreate = result
+
+        renderHandler.post {
+            try {
+                val rendererInstance = FilamentRenderer(
+                    context = context.applicationContext,
+                    flutterAssets = flutterAssets,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    clearColorArgb = clearColorArgb,
+                    msaaRequested = msaaEnabled,
+                )
+                renderer = rendererInstance
+                rendererInstance.onSurfaceAvailable(created.surface, widthPx, heightPx)
+                mainHandler.post {
+                    val callback = pendingCreate
+                    pendingCreate = null
+                    callback?.success(textureId)
+                }
+            } catch (error: Throwable) {
+                Log.e(TAG, "No se pudo crear Filament", error)
+                val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                mainHandler.post {
+                    val callback = pendingCreate
+                    pendingCreate = null
+                    if (slot === created) slot = null
+                    created.release()
+                    callback?.error(ViewerErrorCodes.ENGINE_ERROR, message, null)
+                }
+            }
+        }
+    }
+
+    /**
+     * Cambia el origen de la superficie sin recrear el motor. Devuelve el nuevo
+     * textureId a Dart. Si algo falla, la textura anterior sigue funcionando.
+     */
+    fun setTextureSource(source: String, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        val current = slot
+        if (current == null) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "El visor no esta inicializado; no se puede cambiar la textura.",
+                null,
+            )
+            return
+        }
+        if (current.source == source) {
+            result.success(current.textureId)
+            return
+        }
+
+        val created = try {
+            createSlot(source, widthPx, heightPx)
+        } catch (error: Throwable) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "No se pudo crear la textura $source: ${error.javaClass.simpleName}: " +
+                    (error.message ?: "sin mensaje"),
+                null,
+            )
+            return
+        }
+
+        renderHandler.post {
+            val active = renderer
+            if (active == null) {
+                mainHandler.post {
+                    created.release()
+                    result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+                }
+                return@post
+            }
+            active.onSurfaceAvailable(created.surface, widthPx, heightPx)
+            mainHandler.post {
+                slot = created
+                textureId = created.textureId
+                current.release()
+                result.success(textureId)
+            }
+        }
+    }
+
+    fun resize(widthPx: Int, heightPx: Int) {
+        if (disposed) return
+        val current = slot ?: return
+        val width = max(1, widthPx)
+        val height = max(1, heightPx)
+        if (this.widthPx == width && this.heightPx == height) return
+        this.widthPx = width
+        this.heightPx = height
+
+        val surface = try {
+            current.producer?.setSize(width, height)
+            current.textureEntry?.surfaceTexture()?.setDefaultBufferSize(width, height)
+            current.producer?.getSurface() ?: current.surface
+        } catch (error: Throwable) {
+            Log.w(TAG, "No se pudo cambiar el tamano de la textura", error)
+            return
+        }
+        renderHandler.post { renderer?.resize(surface, width, height) }
+    }
+
+    /** Modelo de prueba empaquetado en la app. */
+    fun loadModelAsset(assetPath: String, result: MethodChannel.Result) {
+        if (!assetPath.lowercase().endsWith(".glb")) {
+            result.error(
+                ViewerErrorCodes.UNSUPPORTED_EXTENSION,
+                "Solo se admiten archivos .glb (recibido: $assetPath).",
+                null,
+            )
+            return
+        }
+        loadModel(ModelSource.Asset(assetPath), result)
+    }
+
+    /** Modelo elegido en el telefono (content:// o file://). */
+    fun loadModelUri(uri: Uri, displayName: String?, result: MethodChannel.Result) {
+        loadModel(ModelSource.Content(uri, displayName), result)
+    }
+
+    /**
+     * Un solo camino de carga: leer y validar en IO, crear el asset en el hilo
+     * de render. Si llega otra carga, la anterior se cancela y su respuesta se
+     * ignora.
+     */
+    private fun loadModel(source: ModelSource, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        if (renderer == null) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "El visor no esta inicializado; no se puede cargar el modelo.",
+                null,
+            )
+            return
+        }
+
+        val token = Any()
+        loadToken = token
+        pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "Carga reemplazada por otra.", null)
+        pendingLoad = result
+
+        ioExecutor.execute {
+            if (loadToken !== token || disposed) return@execute
+            val buffer = try {
+                source.prepare(context.applicationContext, flutterAssets)
+            } catch (error: ModelLoadException) {
+                mainHandler.post { finishLoad(token, error.code, error.message) }
+                return@execute
+            } catch (error: OutOfMemoryError) {
+                mainHandler.post {
+                    finishLoad(
+                        token,
+                        ViewerErrorCodes.OUT_OF_MEMORY,
+                        "No hay memoria suficiente para abrir el modelo.",
+                    )
+                }
+                return@execute
+            } catch (error: Throwable) {
+                val message = "No se pudo leer '${source.label}': " +
+                    "${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}"
+                mainHandler.post { finishLoad(token, ViewerErrorCodes.READ_FAILED, message) }
+                return@execute
+            }
+
+            if (loadToken !== token || disposed) return@execute
+            renderHandler.post {
+                if (loadToken !== token || disposed) return@post
+                val active = renderer
+                if (active == null) {
+                    mainHandler.post {
+                        finishLoad(token, ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.")
+                    }
+                    return@post
+                }
+                active.startLoad(buffer, object : LoadListener {
+                    override fun onReady() {
+                        mainHandler.post { finishLoad(token, null, null) }
+                    }
+
+                    override fun onError(code: String, message: String) {
+                        mainHandler.post { finishLoad(token, code, message) }
+                    }
+                })
+            }
+        }
+    }
+
+    fun setAutoRotate(enabled: Boolean, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        renderHandler.post { renderer?.setAutoRotate(enabled) }
+        result.success(null)
+    }
+
+    fun setClearColor(argb: Int, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        renderHandler.post { renderer?.setClearColor(argb) }
+        result.success(null)
+    }
+
+    /** Pide la medicion de pixeles del proximo frame. */
+    fun measurePixels(result: MethodChannel.Result) {
+        val active = renderer
+        if (disposed || active == null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor no esta creado.", null)
+            return
+        }
+        renderHandler.post { active.measurePixels() }
+        result.success(null)
+    }
+
+    /** Aplica una prueba de aislamiento y vuelve a medir pixeles. */
+    fun probeToggle(probe: String, result: MethodChannel.Result) {
+        val active = renderer
+        if (disposed || active == null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor no esta creado.", null)
+            return
+        }
+        renderHandler.post {
+            if (!active.probeToggle(probe)) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.INVALID_ARGS,
+                        "Prueba desconocida: '$probe'.",
+                        null,
+                    )
+                }
+                return@post
+            }
+            mainHandler.post { result.success(null) }
+        }
+    }
+
+    /** Devuelve una foto del estado del renderer para el panel de diagnostico. */
+    fun diagnostics(result: MethodChannel.Result) {
+        if (disposed) {
+            result.success(mapOf("viewerCreated" to false, "lastError" to "El visor ya se cerro."))
+            return
+        }
+        val source = slot?.source ?: "ninguno"
+        renderHandler.post {
+            val snapshot = try {
+                renderer?.stats()
+            } catch (error: Throwable) {
+                Log.w(TAG, "No se pudo leer el estado del visor", error)
+                null
+            }
+            val map = if (snapshot == null) {
+                mapOf(
+                    "viewerCreated" to false,
+                    "filamentVersion" to ViewerStats.FILAMENT_VERSION,
+                    "surfaceSource" to source,
+                )
+            } else {
+                snapshot.toMap(source)
+            }
+            mainHandler.post { result.success(map) }
+        }
+    }
+
+    fun dispose(result: MethodChannel.Result?) {
+        if (disposed) {
+            result?.success(null)
+            return
+        }
+        disposed = true
+        loadToken = null
+        pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "El visor se cerro.", null)
+        pendingLoad = null
+        pendingCreate?.error(ViewerErrorCodes.ENGINE_ERROR, "El visor se cerro.", null)
+        pendingCreate = null
+
+        val current = slot
+        slot = null
+        try {
+            current?.producer?.setCallback(null)
+        } catch (_: Throwable) {
+            // Ignorar: la surface ya puede estar liberada.
+        }
+
+        renderHandler.post {
+            renderer?.destroy()
+            renderer = null
+            renderThread.quitSafely()
+            mainHandler.post {
+                current?.release()
+                ioExecutor.shutdown()
+                result?.success(null)
+            }
+        }
+    }
+
+    private fun finishLoad(token: Any, error: String?, message: String?) {
+        if (loadToken !== token) return
+        loadToken = null
+        val callback = pendingLoad ?: return
+        pendingLoad = null
+        if (error == null) {
+            callback.success(null)
+        } else {
+            callback.error(error, message ?: "Error desconocido.", null)
+        }
+    }
+}
