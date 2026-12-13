@@ -1,0 +1,481 @@
+package com.glbvisor.glbvisor.viewer
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import com.google.android.filament.utils.Utils
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
+import io.flutter.view.TextureRegistry
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Plugin local: expone el visor nativo por el canal "glbvisor/viewer".
+ * El hilo principal solo gestiona la Surface; Filament vive en ViewerSession.
+ *
+ * Tambien abre archivos del telefono: selector SAF (pickFile), "Abrir con..."
+ * (getInitialFile y avisos openFile) y carga por URI (loadModelUri).
+ *
+ * Todos los argumentos se leen como Number y se validan. Cualquier excepcion
+ * de un handler se convierte en un FlutterError con codigo estable.
+ */
+class GlbVisorViewerPlugin :
+    FlutterPlugin,
+    MethodChannel.MethodCallHandler,
+    ActivityAware,
+    PluginRegistry.ActivityResultListener {
+
+    companion object {
+        private const val TAG = "GlbVisor"
+        private const val CHANNEL = "glbvisor/viewer"
+        private const val DEFAULT_CLEAR_COLOR = 0xFF000000.toInt()
+        private const val REQUEST_PICK_FILE = 0x6C62
+
+        @Volatile
+        private var nativesLoaded = false
+
+        /** Instancia viva, para reenviar los intents nuevos de MainActivity. */
+        @Volatile
+        private var current: GlbVisorViewerPlugin? = null
+
+        /** Registro manual desde MainActivity. */
+        fun registerWith(engine: FlutterEngine) {
+            engine.plugins.add(GlbVisorViewerPlugin())
+        }
+
+        /**
+         * MainActivity llama aqui desde onNewIntent. Si no hay plugin adjunto
+         * (raro), el intent se pierde: getInitialFile lo recupera al crear.
+         */
+        fun handleNewIntent(intent: Intent?) {
+            current?.notifyOpenedIntent(intent)
+        }
+
+        private fun ensureNatives() {
+            if (nativesLoaded) return
+            Utils.init()
+            nativesLoaded = true
+        }
+
+        private fun describeThrowable(error: Throwable): String {
+            val message = error.message?.takeIf { it.isNotBlank() } ?: "sin mensaje"
+            return "${error.javaClass.name}: $message"
+        }
+    }
+
+    private var context: Context? = null
+    private var activity: Activity? = null
+    private var activityBinding: ActivityPluginBinding? = null
+    private var textureRegistry: TextureRegistry? = null
+    private var channel: MethodChannel? = null
+    private var session: ViewerSession? = null
+
+    /** Respuesta pendiente del selector de archivos. */
+    private var pendingPick: MethodChannel.Result? = null
+
+    /** El intent inicial solo se entrega una vez. */
+    private var initialIntentHandled = false
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        try {
+            ensureNatives()
+        } catch (error: Throwable) {
+            Log.e(TAG, "No se pudieron cargar las librerias nativas de Filament", error)
+        }
+        context = binding.applicationContext
+        textureRegistry = binding.textureRegistry
+        channel = MethodChannel(binding.binaryMessenger, CHANNEL).also {
+            it.setMethodCallHandler(this)
+        }
+        current = this
+    }
+
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        channel?.setMethodCallHandler(null)
+        channel = null
+        session?.dispose(null)
+        session = null
+        context = null
+        textureRegistry = null
+        if (current === this) current = null
+    }
+
+    // ActivityAware
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        attachActivity(binding)
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        attachActivity(null)
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        attachActivity(binding)
+    }
+
+    override fun onDetachedFromActivity() {
+        attachActivity(null)
+        cancelPick()
+    }
+
+    private fun attachActivity(binding: ActivityPluginBinding?) {
+        activityBinding?.removeActivityResultListener(this)
+        activityBinding = binding
+        activity = binding?.activity
+        binding?.addActivityResultListener(this)
+    }
+
+    // ActivityResultListener
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQUEST_PICK_FILE) return false
+        val result = pendingPick ?: return true
+        pendingPick = null
+        val currentContext = context
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null || currentContext == null) {
+            // Cancelado por el usuario: null, sin error.
+            result.success(null)
+            return true
+        }
+        result.success(FileIntentSupport.describe(currentContext, uri, persist(currentContext, uri)))
+        return true
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        // Evita "Reply already submitted" si un handler responde y luego falla.
+        val safe = SafeResult(result)
+        try {
+            dispatch(call, safe)
+        } catch (error: Throwable) {
+            Log.e(TAG, "Fallo el metodo ${call.method}", error)
+            safe.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "Error en ${call.method}: ${describeThrowable(error)}",
+                null,
+            )
+        }
+    }
+
+    private fun dispatch(call: MethodCall, result: MethodChannel.Result) {
+        // El selector y el intent no necesitan el visor creado.
+        when (call.method) {
+            "pickFile" -> {
+                pickFile(result)
+                return
+            }
+
+            "getInitialFile" -> {
+                getInitialFile(result)
+                return
+            }
+        }
+
+        val currentContext = context
+        val registry = textureRegistry
+        if (currentContext == null || registry == null) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "El plugin no esta adjunto al motor de Flutter.",
+                null,
+            )
+            return
+        }
+
+        when (call.method) {
+            "createViewer" -> createViewer(call, result, currentContext, registry)
+            "resize" -> resize(call, result)
+            "loadModelAsset" -> loadModelAsset(call, result)
+            "loadModelUri" -> loadModelUri(call, result)
+            "setAutoRotate" -> setAutoRotate(call, result)
+            "setClearColor" -> setClearColor(call, result)
+            "setTextureSource" -> setTextureSource(call, result)
+            "measurePixels" -> measurePixels(result)
+            "probeToggle" -> probeToggle(call, result)
+            "getDiagnostics" -> getDiagnostics(result)
+            "dispose" -> {
+                val active = session
+                session = null
+                if (active == null) {
+                    result.success(null)
+                } else {
+                    active.dispose(result)
+                }
+            }
+
+            else -> result.notImplemented()
+        }
+    }
+
+    /** Abre el selector del sistema y espera el resultado. */
+    private fun pickFile(result: MethodChannel.Result) {
+        val active = activity
+        if (active == null) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "La pantalla no esta disponible para abrir el selector.",
+                null,
+            )
+            return
+        }
+        if (pendingPick != null) {
+            result.error(
+                ViewerErrorCodes.INVALID_ARGS,
+                "Ya hay un selector de archivos abierto.",
+                null,
+            )
+            return
+        }
+        pendingPick = result
+        try {
+            active.startActivityForResult(
+                FileIntentSupport.openPickerIntent(),
+                REQUEST_PICK_FILE,
+            )
+        } catch (error: Throwable) {
+            pendingPick = null
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "No se pudo abrir el selector: ${describeThrowable(error)}",
+                null,
+            )
+        }
+    }
+
+    /** Archivo con el que se abrio la app (arranque en frio). */
+    private fun getInitialFile(result: MethodChannel.Result) {
+        if (initialIntentHandled) {
+            result.success(null)
+            return
+        }
+        initialIntentHandled = true
+        val currentContext = context
+        val intent = activity?.intent
+        val uri = FileIntentSupport.fileUriFrom(intent)
+        if (currentContext == null || uri == null) {
+            result.success(null)
+            return
+        }
+        result.success(
+            FileIntentSupport.describe(currentContext, uri, persist(currentContext, uri)),
+        )
+    }
+
+    /** La app ya estaba abierta y llego un "Abrir con...". */
+    private fun notifyOpenedIntent(intent: Intent?) {
+        val currentContext = context ?: return
+        val uri = FileIntentSupport.fileUriFrom(intent) ?: return
+        val payload = FileIntentSupport.describe(
+            currentContext,
+            uri,
+            persist(currentContext, uri),
+        )
+        try {
+            channel?.invokeMethod("openFile", payload)
+        } catch (error: Throwable) {
+            Log.e(TAG, "No se pudo avisar a Dart del archivo abierto", error)
+        }
+    }
+
+    /**
+     * En ACTION_VIEW el permiso persistente casi nunca se concede; un fallo no
+     * es un error.
+     */
+    private fun persist(currentContext: Context, uri: Uri): Boolean =
+        FileIntentSupport.persist(currentContext, uri)
+
+    private fun cancelPick() {
+        val result = pendingPick ?: return
+        pendingPick = null
+        result.error(
+            ViewerErrorCodes.LOAD_CANCELLED,
+            "El selector se cerro con la pantalla.",
+            null,
+        )
+    }
+
+    private fun createViewer(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        currentContext: Context,
+        registry: TextureRegistry,
+    ) {
+        val widthValue = call.argument<Any?>("widthPx")
+        val width = ChannelArgs.pixels(widthValue)
+            ?: return invalid(result, "widthPx", pixelExpectation(), widthValue)
+        val heightValue = call.argument<Any?>("heightPx")
+        val height = ChannelArgs.pixels(heightValue)
+            ?: return invalid(result, "heightPx", pixelExpectation(), heightValue)
+
+        val colorValue = call.argument<Any?>("clearColorArgb")
+        val clearColor = if (colorValue == null) {
+            DEFAULT_CLEAR_COLOR
+        } else {
+            ChannelArgs.color(colorValue)
+                ?: return invalid(result, "clearColorArgb", "un color ARGB de 32 bits", colorValue)
+        }
+
+        val msaaValue = call.argument<Any?>("msaa")
+        val msaa = if (msaaValue == null) {
+            true
+        } else {
+            ChannelArgs.flag(msaaValue)
+                ?: return invalid(result, "msaa", "true o false", msaaValue)
+        }
+
+        val active = session ?: ViewerSession(currentContext, registry).also { session = it }
+        active.create(width, height, clearColor, msaa, result)
+    }
+
+    private fun resize(call: MethodCall, result: MethodChannel.Result) {
+        val widthValue = call.argument<Any?>("widthPx")
+        val width = ChannelArgs.pixels(widthValue)
+            ?: return invalid(result, "widthPx", pixelExpectation(), widthValue)
+        val heightValue = call.argument<Any?>("heightPx")
+        val height = ChannelArgs.pixels(heightValue)
+            ?: return invalid(result, "heightPx", pixelExpectation(), heightValue)
+
+        val active = session ?: return notReady(result)
+        active.resize(width, height)
+        result.success(null)
+    }
+
+    private fun loadModelAsset(call: MethodCall, result: MethodChannel.Result) {
+        val pathValue = call.argument<Any?>("assetPath")
+        val path = ChannelArgs.text(pathValue)
+            ?: return invalid(result, "assetPath", "una ruta de asset no vacia", pathValue)
+
+        val active = session ?: return notReady(result)
+        active.loadModelAsset(path, result)
+    }
+
+    private fun loadModelUri(call: MethodCall, result: MethodChannel.Result) {
+        val uriValue = call.argument<Any?>("uri")
+        val raw = ChannelArgs.text(uriValue)
+            ?: return invalid(result, "uri", "una URI de archivo no vacia", uriValue)
+        val uri = try {
+            Uri.parse(raw)
+        } catch (error: Throwable) {
+            return invalid(result, "uri", "una URI de archivo valida", uriValue)
+        }
+        if (uri.scheme.isNullOrBlank()) {
+            return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
+        }
+        val nameValue = call.argument<Any?>("name")
+        val name = ChannelArgs.text(nameValue)
+
+        val active = session ?: return notReady(result)
+        active.loadModelUri(uri, name, result)
+    }
+
+    private fun setAutoRotate(call: MethodCall, result: MethodChannel.Result) {
+        val enabledValue = call.argument<Any?>("enabled")
+        val enabled = ChannelArgs.flag(enabledValue)
+            ?: return invalid(result, "enabled", "true o false", enabledValue)
+
+        val active = session ?: return notReady(result)
+        active.setAutoRotate(enabled, result)
+    }
+
+    private fun setClearColor(call: MethodCall, result: MethodChannel.Result) {
+        val colorValue = call.argument<Any?>("argb")
+        val argb = ChannelArgs.color(colorValue)
+            ?: return invalid(result, "argb", "un color ARGB de 32 bits", colorValue)
+
+        val active = session ?: return notReady(result)
+        active.setClearColor(argb, result)
+    }
+
+    private fun setTextureSource(call: MethodCall, result: MethodChannel.Result) {
+        val sourceValue = call.argument<Any?>("source")
+        val source = ChannelArgs.text(sourceValue)
+            ?: return invalid(result, "source", "\"producer\" o \"surfaceTexture\"", sourceValue)
+        if (source != ViewerSession.SOURCE_PRODUCER && source != ViewerSession.SOURCE_SURFACE_TEXTURE) {
+            return invalid(result, "source", "\"producer\" o \"surfaceTexture\"", sourceValue)
+        }
+
+        val active = session ?: return notReady(result)
+        active.setTextureSource(source, result)
+    }
+
+    private fun measurePixels(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.measurePixels(result)
+    }
+
+    private fun probeToggle(call: MethodCall, result: MethodChannel.Result) {
+        val probeValue = call.argument<Any?>("probe")
+        val probe = ChannelArgs.text(probeValue)
+            ?: return invalid(result, "probe", "\"culling\", \"sun\" o \"ibl\"", probeValue)
+        if (probe !in ViewerSession.PROBES) {
+            return invalid(result, "probe", "\"culling\", \"sun\" o \"ibl\"", probeValue)
+        }
+
+        val active = session ?: return notReady(result)
+        active.probeToggle(probe, result)
+    }
+
+    private fun getDiagnostics(result: MethodChannel.Result) {
+        val active = session
+        if (active == null) {
+            result.success(
+                mapOf(
+                    "viewerCreated" to false,
+                    "filamentVersion" to ViewerStats.FILAMENT_VERSION,
+                ),
+            )
+            return
+        }
+        active.diagnostics(result)
+    }
+
+    private fun pixelExpectation(): String =
+        "un entero entre ${ChannelArgs.MIN_PIXELS} y ${ChannelArgs.MAX_PIXELS}"
+
+    private fun invalid(
+        result: MethodChannel.Result,
+        name: String,
+        expected: String,
+        received: Any?,
+    ) {
+        result.error(
+            ViewerErrorCodes.INVALID_ARGS,
+            "Argumento '$name' invalido: se esperaba $expected y se recibio " +
+                "${ChannelArgs.describe(received)}.",
+            null,
+        )
+    }
+
+    private fun notReady(result: MethodChannel.Result) {
+        result.error(
+            ViewerErrorCodes.ENGINE_ERROR,
+            "El visor no esta creado; se ignoro la orden.",
+            null,
+        )
+    }
+
+    /** Envoltorio que ignora una segunda respuesta del mismo metodo. */
+    private class SafeResult(private val delegate: MethodChannel.Result) : MethodChannel.Result {
+        private val replied = AtomicBoolean(false)
+
+        override fun success(result: Any?) {
+            if (replied.compareAndSet(false, true)) delegate.success(result)
+        }
+
+        override fun error(code: String, message: String?, details: Any?) {
+            if (replied.compareAndSet(false, true)) delegate.error(code, message, details)
+        }
+
+        override fun notImplemented() {
+            if (replied.compareAndSet(false, true)) delegate.notImplemented()
+        }
+    }
+}
