@@ -1,2 +1,151 @@
-# GLBVisor_3D
-Visualizador de modelos 3D.
+# GLBVisor
+
+GLBVisor es una aplicación Android para abrir y visualizar archivos `.glb`
+(glTF Binary). La interfaz está hecha con Flutter y el renderizado 3D se
+implementa en Kotlin con Google Filament.
+
+La aplicación no edita ni exporta modelos. La selección de archivos y la
+visualización funcionan en el dispositivo; no se necesita una cuenta ni una
+conexión de red para usarla.
+
+## Funcionalidades implementadas
+
+- Inicio con acceso al selector de archivos, al modelo de ejemplo y a Ajustes.
+- Apertura de archivos `.glb` mediante el selector del sistema (SAF) o desde
+  otra aplicación con **Abrir con**.
+- Lectura nativa de URI `content://` y `file://`; los bytes del modelo no se
+  envían por el canal Flutter.
+- Validación de cabecera y versión GLB, longitud declarada, primer bloque JSON,
+  tamaño máximo de 300 MB, extensiones requeridas y referencias a recursos
+  externos. Los errores se presentan con mensajes legibles.
+- Renderizado Filament en una textura integrada en Flutter, auto-giro opcional,
+  encuadre automático e iluminación basada en imagen con alternativa de
+  armónicos esféricos.
+- Panel de diagnóstico para inspeccionar el render y ejecutar controles
+  temporales de diagnóstico (por ejemplo, medición de píxeles, iluminación y
+  culling).
+- Temas claro y oscuro, diseño Material 3, fuente Inter, animaciones de inicio
+  y respeto por las áreas seguras del dispositivo.
+
+**Aún no implementado:** historial persistente de recientes, gestos para
+orbitar/desplazar/zoom, caja envolvente y medidas, vistas predefinidas,
+reproducción de animaciones del modelo y ajustes funcionales. La pantalla de
+Ajustes es actualmente un marcador.
+
+## Arquitectura
+
+Flutter presenta las pantallas y controles. Filament dibuja en una textura
+registrada con `TextureRegistry`; no se usa un `PlatformView`.
+
+- `lib/`: aplicación Flutter, navegación, tema, widgets, pantallas y puente
+  tipado `MethodChannel("glbvisor/viewer")`.
+- `android/`: aplicación Android, integración nativa con Filament y pruebas
+  unitarias Kotlin.
+- `tool/android_overlay/`: fuente de verdad de los archivos Kotlin y reglas
+  ProGuard que se copian a `android/`.
+- `tool/apply_android_overlay.py`: sincroniza el overlay y configura Gradle,
+  manifiesto y dependencias de Filament; se puede ejecutar repetidamente.
+- `tool/make_bad_glb.py`: genera modelos GLB dañados en `build/bad_glb/` para
+  probar los mensajes de error.
+- `assets/`: fuentes Inter, modelo GLB de ejemplo y entorno IBL.
+- `test/`: pruebas Flutter/Dart.
+- `docs/GLBVisor_CONTEXTO.md`: contexto técnico e historial de desarrollo.
+- `.github/workflows/`: workflows para preparar Android y compilar APKs.
+
+### Renderizado nativo
+
+El plugin local `GlbVisorViewerPlugin` expone el visor por el MethodChannel.
+`ViewerSession` separa las responsabilidades: el hilo principal gestiona la
+superficie de Flutter, `glbvisor-render` es dueño de los objetos de Filament y
+un executor de IO lee y valida los archivos. `Choreographer` solicita frames
+bajo demanda, mientras hay cambios, una carga en curso o auto-giro.
+
+`ModelLoader` usa gltfio para cargar los modelos de forma asíncrona y
+`ViewerFraming` centra y escala automáticamente el modelo para encuadrarlo.
+La escena usa una luz direccional e iluminación IBL; si no se puede cargar el
+entorno KTX, se aplica una alternativa de armónicos esféricos. MSAA se usa
+cuando el dispositivo lo admite; de lo contrario, se configura FXAA.
+
+El canal nativo admite, entre otros, crear y redimensionar el visor, cargar un
+asset o una URI, cambiar el color de fondo, activar el auto-giro, consultar
+diagnósticos y liberar recursos. Los códigos de error compartidos entre Kotlin
+y Dart se definen en `ViewerErrorCodes.kt` y `filament_channel.dart`.
+
+## Tecnologías y requisitos
+
+- Flutter SDK estable con Dart `>=3.14.0 <4.0.0` (según `pubspec.yaml`).
+- Android SDK con Android API 37 para compilar; la aplicación requiere Android
+  API 26 o posterior (`minSdk = 26`).
+- JDK 17. El wrapper incluido descarga y usa Gradle 9.5.
+- Android Studio o las herramientas de línea de comandos de Android SDK para
+  configurar un dispositivo/emulador y sus licencias.
+- Google Filament 1.81.2 (`filament-android`, `gltfio-android` y
+  `filament-utils-android`), Material UI para Flutter y `flutter_lints`.
+
+El `applicationId` es `com.glbvisor.glbvisor`. El build release actual utiliza
+la configuración de firma de depuración de Android; no es una firma de
+publicación para distribuir en una tienda.
+
+## Preparar el entorno
+
+Clona el repositorio y comprueba que Flutter, Java y Android SDK estén
+configurados:
+
+```sh
+git clone https://github.com/Adicitothb-DV/GLBVisor_3D.git
+cd GLBVisor_3D
+flutter doctor -v
+flutter pub get
+```
+
+La carpeta `android/` está versionada. Normalmente no es necesario ejecutar el
+bootstrap. Si se está preparando un checkout que no contiene esa carpeta,
+ejecuta manualmente **Bootstrap Android** en la pestaña **Actions** de GitHub.
+El workflow genera la plantilla Android fuera del repositorio cuando hace
+falta y aplica el overlay nativo.
+
+## Ejecutar y validar
+
+Con un dispositivo Android o emulador conectado (API 26 o posterior):
+
+```sh
+flutter run
+```
+
+Comandos de validación local:
+
+```sh
+flutter analyze
+flutter test
+cd android
+./gradlew test
+```
+
+Las pruebas Dart están en `test/`; las pruebas JVM de Kotlin están en
+`android/app/src/test/` y se mantienen en el overlay correspondiente.
+
+Para generar APKs release separados por arquitectura:
+
+```sh
+flutter build apk --release --split-per-abi
+```
+
+## Compilación en GitHub Actions
+
+- **Build APK** se ejecuta en cada push a `main` o manualmente. Obtiene las
+  dependencias, ejecuta `flutter analyze` y construye APKs release separados
+  para `armeabi-v7a`, `arm64-v8a` y `x86_64`. Los resultados se publican como
+  artifacts de Actions y se conservan durante 14 días. Para la mayoría de los
+  teléfonos Android de 64 bits, descarga el artifact `arm64-v8a`.
+- **Bootstrap Android** es manual. Se usa solo cuando falta la plataforma
+  Android o cuando se necesita volver a aplicar el overlay.
+
+## Licencias de recursos
+
+- **Inter 4.1:** SIL Open Font License 1.1.
+- **Modelo de ejemplo `assets/models/test.glb`:** Duck de Khronos
+  glTF-Sample-Assets; copyright 2006 Sony, bajo SCEA Shared Source License 1.0.
+  Consulta
+  [la licencia del asset](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/SCEA.txt).
+- **`assets/ibl/studio_ibl.ktx`:** entorno derivado del `default_env` de
+  Filament, distribuido bajo Apache License 2.0 y generado con `cmgen`.
