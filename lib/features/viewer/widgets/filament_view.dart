@@ -1,0 +1,137 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_spacing.dart';
+import '../viewer_controller.dart';
+
+/// Muestra la textura nativa de Filament y le envia el tamano en pixeles fisicos.
+class FilamentView extends StatefulWidget {
+  const FilamentView({
+    super.key,
+    required this.controller,
+    this.onCreated,
+    this.borderRadius = AppRadius.md,
+    this.msaaEnabled = true,
+  });
+
+  final ViewerController controller;
+
+  /// Se llama una sola vez, cuando la textura nativa ya existe.
+  final VoidCallback? onCreated;
+
+  final double borderRadius;
+
+  /// Desactiva el MSAA 4x si una GPU concreta da problemas.
+  final bool msaaEnabled;
+
+  @override
+  State<FilamentView> createState() => _FilamentViewState();
+}
+
+class _FilamentViewState extends State<FilamentView> {
+  static const Duration _resizeDebounce = Duration(milliseconds: 150);
+
+  Timer? _resizeTimer;
+  int? _lastWidth;
+  int? _lastHeight;
+  Color? _lastColor;
+  bool _created = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final Color color = palette.background;
+    if (_lastColor == color) return;
+    _lastColor = color;
+    if (_created) {
+      unawaited(widget.controller.setClearColor(color));
+    }
+  }
+
+  @override
+  void dispose() {
+    _resizeTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final BorderRadius radius = BorderRadius.circular(widget.borderRadius);
+    final Color background = _lastColor ?? AppColors.light.background;
+
+    return ClipRRect(
+      borderRadius: radius,
+      child: ColoredBox(
+        color: background,
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final int width = math.max(
+              1,
+              (constraints.maxWidth * pixelRatio).round(),
+            );
+            final int height = math.max(
+              1,
+              (constraints.maxHeight * pixelRatio).round(),
+            );
+            _scheduleSize(width, height);
+
+            return ListenableBuilder(
+              listenable: widget.controller,
+              builder: (BuildContext context, Widget? _) {
+                final int? textureId = widget.controller.textureId;
+                if (textureId == null) {
+                  return const SizedBox.expand();
+                }
+                return SizedBox.expand(
+                  child: Texture(
+                    textureId: textureId,
+                    filterQuality: FilterQuality.low,
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _scheduleSize(int width, int height) {
+    if (!_created) {
+      _created = true;
+      _lastWidth = width;
+      _lastHeight = height;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _create(width, height),
+      );
+      return;
+    }
+    if (width == _lastWidth && height == _lastHeight) return;
+    _lastWidth = width;
+    _lastHeight = height;
+    _resizeTimer?.cancel();
+    _resizeTimer = Timer(_resizeDebounce, () {
+      if (!mounted) return;
+      unawaited(widget.controller.resize(widthPx: width, heightPx: height));
+    });
+  }
+
+  Future<void> _create(int width, int height) async {
+    await widget.controller.initialize(
+      widthPx: width,
+      heightPx: height,
+      clearColor: _lastColor ?? AppColors.light.background,
+      msaa: widget.msaaEnabled,
+    );
+    if (!mounted) return;
+    if (widget.controller.textureId != null) {
+      widget.onCreated?.call();
+    }
+  }
+}
