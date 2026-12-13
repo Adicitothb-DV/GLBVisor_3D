@@ -1,0 +1,324 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'dart:async';
+
+import 'package:glbvisor/features/viewer/data/filament_channel.dart';
+import 'package:glbvisor/features/viewer/data/viewer_source.dart';
+import 'package:glbvisor/features/viewer/viewer_controller.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// Canal falso que registra las llamadas y permite simular fallos.
+class _FakeChannel extends FilamentChannel {
+  _FakeChannel({this.createError, this.textureSourceError});
+
+  final FilamentException? createError;
+  final FilamentException? textureSourceError;
+  final List<String> calls = <String>[];
+  int? lastCreateClearColor;
+  bool? lastAutoRotate;
+
+  /// Si no es null, loadModelUri espera este Future antes de responder.
+  Completer<void>? loadGate;
+  FilamentException? uriError;
+  int uriCalls = 0;
+
+  @override
+  Future<void> loadModelUri(String uri) async {
+    calls.add('loadModelUri:$uri');
+    uriCalls++;
+    final Completer<void>? gate = loadGate;
+    if (gate != null) await gate.future;
+    if (uriError != null) throw uriError!;
+  }
+
+  @override
+  Future<int> createViewer({
+    required int widthPx,
+    required int heightPx,
+    required int clearColorArgb,
+    bool msaa = true,
+  }) async {
+    calls.add('createViewer');
+    lastCreateClearColor = clearColorArgb;
+    if (createError != null) throw createError!;
+    return 7;
+  }
+
+  @override
+  Future<void> resize({required int widthPx, required int heightPx}) async {
+    calls.add('resize');
+  }
+
+  @override
+  Future<void> loadModelAsset(String assetPath) async {
+    calls.add('loadModelAsset');
+  }
+
+  @override
+  Future<void> setAutoRotate(bool enabled) async {
+    calls.add('setAutoRotate');
+    lastAutoRotate = enabled;
+  }
+
+  @override
+  Future<void> setClearColor(int argb) async {
+    calls.add('setClearColor');
+  }
+
+  @override
+  Future<int> setTextureSource(String source) async {
+    calls.add('setTextureSource:$source');
+    if (textureSourceError != null) throw textureSourceError!;
+    return 9;
+  }
+
+  @override
+  Future<ViewerDiagnostics> getDiagnostics() async {
+    calls.add('getDiagnostics');
+    return const ViewerDiagnostics(
+      viewerCreated: true,
+      filamentVersion: '1.81.2',
+      backend: 'OPENGL',
+      widthPx: 1080,
+      heightPx: 1920,
+      frames: 12,
+      modelLoaded: true,
+      iblLoaded: true,
+      msaa: true,
+    );
+  }
+
+  @override
+  Future<void> dispose() async {
+    calls.add('dispose');
+  }
+}
+
+void main() {
+  // 0xFFF5F5F7 no cabe en un Int de 32 bits con signo: Flutter lo envia como
+  // Long y el lado nativo debe convertirlo con Number.
+  const int bigArgb = 0xFFF5F5F7;
+
+  test('los colores mayores que Int.MAX_VALUE llegan intactos', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+
+    await controller.initialize(
+      widthPx: 1080,
+      heightPx: 1920,
+      clearColor: const Color(bigArgb),
+    );
+
+    expect(channel.lastCreateClearColor, bigArgb);
+    expect(controller.textureId, 7);
+    expect(controller.hasViewer, isTrue);
+    expect(controller.status, ViewerStatus.idle);
+  });
+
+  test('si createViewer falla, no se encadenan mas errores', () async {
+    final _FakeChannel channel = _FakeChannel(
+      createError: const FilamentException(
+        ViewerErrorCodes.engineError,
+        'java.lang.Long cannot be cast to java.lang.Integer',
+      ),
+    );
+    final ViewerController controller = ViewerController(channel: channel);
+
+    await controller.initialize(
+      widthPx: 10,
+      heightPx: 10,
+      clearColor: const Color(bigArgb),
+    );
+    expect(controller.status, ViewerStatus.error);
+    expect(controller.errorCode, ViewerErrorCodes.engineError);
+    expect(controller.textureId, isNull);
+
+    await controller.setAutoRotate(true);
+    await controller.resize(widthPx: 20, heightPx: 20);
+    await controller.loadModel('assets/models/test.glb');
+
+    expect(channel.calls, <String>['createViewer']);
+    expect(controller.autoRotate, isFalse);
+    expect(controller.status, ViewerStatus.error);
+    expect(
+      controller.errorMessage,
+      'java.lang.Long cannot be cast to java.lang.Integer',
+    );
+  });
+
+  test('sin visor creado se ignoran las ordenes', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+
+    await controller.loadModel('assets/models/test.glb');
+    await controller.setAutoRotate(true);
+    await controller.resize(widthPx: 100, heightPx: 100);
+    await controller.setClearColor(const Color(bigArgb));
+
+    expect(channel.calls, isEmpty);
+    expect(controller.status, ViewerStatus.idle);
+    expect(controller.autoRotate, isFalse);
+  });
+
+  test(
+    'tras cargar el modelo el visor queda listo y el giro funciona',
+    () async {
+      final _FakeChannel channel = _FakeChannel();
+      final ViewerController controller = ViewerController(channel: channel);
+
+      await controller.initialize(
+        widthPx: 800,
+        heightPx: 600,
+        clearColor: const Color(bigArgb),
+      );
+      await controller.loadModel('assets/models/test.glb');
+      expect(controller.isModelReady, isTrue);
+
+      final bool applied = await controller.setAutoRotate(true);
+      expect(applied, isTrue);
+      expect(channel.lastAutoRotate, isTrue);
+      expect(controller.autoRotate, isTrue);
+      expect(channel.calls, contains('setAutoRotate'));
+    },
+  );
+
+  test(
+    'se puede cambiar el origen de la textura y llega el nuevo id',
+    () async {
+      final _FakeChannel channel = _FakeChannel();
+      final ViewerController controller = ViewerController(channel: channel);
+
+      await controller.initialize(
+        widthPx: 1080,
+        heightPx: 1920,
+        clearColor: const Color(bigArgb),
+      );
+      final bool switched = await controller.switchTextureSource(
+        'surfaceTexture',
+      );
+
+      expect(switched, isTrue);
+      expect(controller.textureId, 9);
+      expect(controller.probeMessage, contains('surfaceTexture'));
+      expect(channel.calls, contains('setTextureSource:surfaceTexture'));
+    },
+  );
+
+  test('si el cambio de textura falla se conserva la textura actual', () async {
+    final _FakeChannel channel = _FakeChannel(
+      textureSourceError: const FilamentException(
+        ViewerErrorCodes.engineError,
+        'sin surface',
+      ),
+    );
+    final ViewerController controller = ViewerController(channel: channel);
+
+    await controller.initialize(
+      widthPx: 1080,
+      heightPx: 1920,
+      clearColor: const Color(bigArgb),
+    );
+    final bool switched = await controller.switchTextureSource(
+      'surfaceTexture',
+    );
+
+    expect(switched, isFalse);
+    expect(controller.textureId, 7);
+    expect(controller.status, isNot(ViewerStatus.error));
+    expect(controller.probeMessage, contains('sin surface'));
+  });
+
+  test('un modelo se puede cargar desde una URI', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+
+    await controller.initialize(
+      widthPx: 800,
+      heightPx: 600,
+      clearColor: const Color(bigArgb),
+    );
+    await controller.loadSource(
+      const FileSource(uri: 'content://doc/1', name: 'duck.glb'),
+    );
+
+    expect(controller.isModelReady, isTrue);
+    expect(channel.calls, contains('loadModelUri:content://doc/1'));
+  });
+
+  test('una carga vieja no pisa el resultado de la nueva', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+    await controller.initialize(
+      widthPx: 800,
+      heightPx: 600,
+      clearColor: const Color(bigArgb),
+    );
+
+    final Completer<void> gate = Completer<void>();
+    channel.loadGate = gate;
+    final Future<void> first = controller.loadSource(
+      const FileSource(uri: 'content://doc/1', name: 'uno.glb'),
+    );
+    channel.loadGate = null;
+    channel.uriError = const FilamentException(
+      ViewerErrorCodes.notGlb,
+      'no es glb',
+    );
+    await controller.loadSource(
+      const FileSource(uri: 'content://doc/2', name: 'dos.glb'),
+    );
+
+    expect(controller.status, ViewerStatus.error);
+    expect(controller.errorCode, ViewerErrorCodes.notGlb);
+
+    // La primera carga termina despues y no cambia nada.
+    gate.complete();
+    await first;
+    expect(controller.status, ViewerStatus.error);
+    expect(controller.errorCode, ViewerErrorCodes.notGlb);
+  });
+
+  test('reintentar vuelve a pedir el mismo origen', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+    await controller.initialize(
+      widthPx: 800,
+      heightPx: 600,
+      clearColor: const Color(bigArgb),
+    );
+
+    channel.uriError = const FilamentException(
+      ViewerErrorCodes.truncated,
+      'corto',
+    );
+    await controller.loadSource(
+      const FileSource(uri: 'content://doc/9', name: 'roto.glb'),
+    );
+    expect(controller.status, ViewerStatus.error);
+
+    channel.uriError = null;
+    await controller.reload();
+
+    expect(controller.status, ViewerStatus.ready);
+    expect(channel.uriCalls, 2);
+  });
+
+  test('el panel de diagnostico lee el estado nativo', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+
+    await controller.initialize(
+      widthPx: 1080,
+      heightPx: 1920,
+      clearColor: const Color(bigArgb),
+    );
+    await controller.refreshDiagnostics();
+
+    final ViewerDiagnostics? data = controller.diagnostics;
+    expect(data, isNotNull);
+    expect(data!.filamentVersion, '1.81.2');
+    expect(data.backend, 'OPENGL');
+    expect(data.widthPx, 1080);
+    expect(data.frames, 12);
+    expect(data.modelLoaded, isTrue);
+  });
+}
