@@ -1,0 +1,248 @@
+package com.glbvisor.glbvisor.viewer
+
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.Scene
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
+import java.nio.ByteBuffer
+
+/** Error de carga con un codigo estable para Dart. */
+internal class ModelLoadException(val code: String, override val message: String) : Exception(message)
+
+/**
+ * Datos del modelo para el panel de diagnostico. Las cajas estan en el espacio
+ * del nodo raiz del asset, que es donde se aplica la escala de encuadre.
+ */
+internal data class ModelStats(
+    val entities: Int = 0,
+    val renderables: Int = 0,
+    val sceneEntities: Int = 0,
+    val boxBefore: String? = null,
+    val boxAfter: String? = null,
+    val transformApplied: Boolean = false,
+    val loadProgress: Float = 0f,
+    /** Datos por renderable: capa, culling, primitivas y material. */
+    val renderableDetail: String? = null,
+    /** Materiales que el motor tiene compilados. */
+    val materialCount: Int = 0,
+)
+
+/**
+ * Carga un GLB con gltfio, normaliza su escala y libera el modelo anterior.
+ *
+ * Todas las llamadas (excepto la lectura del archivo) deben ocurrir en el hilo
+ * de render: gltfio y Filament no son seguros entre hilos.
+ */
+internal class ModelLoader(private val engine: Engine, private val scene: Scene) {
+    private val materialProvider = UbershaderProvider(engine)
+    private val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
+    private val resourceLoader = ResourceLoader(engine)
+
+    private var asset: FilamentAsset? = null
+    private var sourceBuffer: ByteBuffer? = null
+    private var loading = false
+    private var stats = ModelStats()
+
+    val isLoading: Boolean
+        get() = loading
+
+    val modelStats: ModelStats
+        get() = stats
+
+    /**
+     * Crea el asset y arranca la carga asincrona de buffers y texturas.
+     * No bloquea: el progreso se consulta en [updateLoad].
+     */
+    fun beginLoad(buffer: ByteBuffer) {
+        destroyCurrent()
+        stats = ModelStats()
+        val created = try {
+            assetLoader.createAsset(buffer)
+        } catch (error: OutOfMemoryError) {
+            throw ModelLoadException(
+                ViewerErrorCodes.OUT_OF_MEMORY,
+                "No hay memoria suficiente para cargar el modelo.",
+            )
+        } ?: throw ModelLoadException(
+            ViewerErrorCodes.LOAD_FAILED,
+            "El archivo no es un GLB valido o usa una funcion no soportada.",
+        )
+
+        asset = created
+        sourceBuffer = buffer
+        scene.addEntities(created.entities)
+        stats = stats.copy(
+            entities = created.entities.size,
+            renderables = created.renderableEntities.size,
+            sceneEntities = scene.entityCount,
+        )
+
+        val started = try {
+            resourceLoader.asyncBeginLoad(created)
+        } catch (error: OutOfMemoryError) {
+            destroyCurrent()
+            throw ModelLoadException(
+                ViewerErrorCodes.OUT_OF_MEMORY,
+                "No hay memoria suficiente para cargar el modelo.",
+            )
+        }
+        if (!started) {
+            destroyCurrent()
+            throw ModelLoadException(
+                ViewerErrorCodes.LOAD_FAILED,
+                "El GLB referencia recursos que no se pueden cargar.",
+            )
+        }
+        loading = true
+    }
+
+    /**
+     * Avanza la carga asincrona. Devuelve true cuando el modelo ya esta listo.
+     * Si algo falla, lanza [ModelLoadException].
+     */
+    fun updateLoad(): Boolean {
+        if (!loading) return false
+        resourceLoader.asyncUpdateLoad()
+        val progress = resourceLoader.asyncGetLoadProgress()
+        if (progress > stats.loadProgress) stats = stats.copy(loadProgress = progress)
+        if (progress < 1f) return false
+
+        loading = false
+        val current = asset ?: throw ModelLoadException(
+            ViewerErrorCodes.LOAD_FAILED,
+            "El modelo se libero durante la carga.",
+        )
+        // Primero se sueltan los datos de origen, despues se mide el modelo.
+        current.releaseSourceData()
+        sourceBuffer = null
+        stats = stats.copy(
+            loadProgress = 1f,
+            entities = current.entities.size,
+            renderables = current.renderableEntities.size,
+            sceneEntities = scene.entityCount,
+        )
+        normalize(current)
+        describeRenderables(current)
+        return true
+    }
+
+    /**
+     * Apaga o enciende el culling de todos los renderables del modelo.
+     * Si el problema es de geometria, con culling apagado se veria la cara
+     * interior; si no cambia nada, el problema no esta en el descarte. */
+    fun setCullingEnabled(enabled: Boolean) {
+        val current = asset ?: return
+        val manager = engine.renderableManager
+        for (entity in current.renderableEntities) {
+            if (!manager.hasComponent(entity)) continue
+            val instance = manager.getInstance(entity)
+            if (instance == 0) continue
+            manager.setCulling(instance, enabled)
+        }
+    }
+
+    /**
+     * Foto por renderable. "vis" del View no es fiable en esta version, asi que
+     * se informa lo que si se puede comprobar: componente, capa, culling,
+     * primitivas y nombre del material. */
+    private fun describeRenderables(current: FilamentAsset) {
+        val manager = engine.renderableManager
+        val entities = current.renderableEntities
+        val parts = entities.take(3).mapIndexed { index, entity ->
+            if (!manager.hasComponent(entity)) {
+                "$index:sin componente"
+            } else {
+                val instance = manager.getInstance(entity)
+                if (instance == 0) {
+                    "$index:sin instancia"
+                } else {
+                    val primitives = manager.getPrimitiveCount(instance)
+                    val material = try {
+                        manager.getMaterialInstanceAt(instance, 0)?.name ?: "?"
+                    } catch (error: Throwable) {
+                        "error"
+                    }
+                    "$index:capa 0x${Integer.toHexString(manager.getLayerMask(instance))} " +
+                        "cull ${if (manager.isCullingEnabled(instance)) 1 else 0} " +
+                        "prim $primitives mat $material"
+                }
+            }
+        }
+        val extra = if (entities.size > 3) " (+${entities.size - 3})" else ""
+        stats = stats.copy(
+            renderableDetail = if (parts.isEmpty()) "ninguno" else parts.joinToString(" · ") + extra,
+            materialCount = try {
+                engine.materialCount
+            } catch (_: Throwable) {
+                0
+            },
+        )
+    }
+
+    /** Libera el modelo actual (entidades, texturas y buffers de GPU). */
+    fun destroyCurrent() {
+        val current = asset ?: return
+        if (loading) {
+            try {
+                resourceLoader.asyncCancelLoad()
+            } catch (_: Throwable) {
+                // El asset se destruye igualmente abajo.
+            }
+            loading = false
+        }
+        try {
+            scene.removeEntities(current.entities)
+        } catch (_: Throwable) {
+            // La escena puede estar ya destruida.
+        }
+        assetLoader.destroyAsset(current)
+        asset = null
+        sourceBuffer = null
+    }
+
+    fun destroy() {
+        destroyCurrent()
+        try {
+            resourceLoader.evictResourceData()
+        } catch (_: Throwable) {
+            // Ignorar: el engine se destruye despues.
+        }
+        resourceLoader.destroy()
+        assetLoader.destroy()
+        materialProvider.destroy()
+    }
+
+    /**
+     * Escala y centra el modelo para que su esfera envolvente tenga radio 1.
+     * Asi la camara y el near/far sirven para modelos diminutos o enormes.
+     */
+    private fun normalize(current: FilamentAsset) {
+        val box = current.boundingBox
+        val min = box.getMin(FloatArray(3))
+        val max = box.getMax(FloatArray(3))
+        stats = stats.copy(boxBefore = "min ${formatVec(min)} max ${formatVec(max)}")
+        if (box.isEmpty) return
+
+        val center = box.center
+        val half = box.halfExtent
+        val matrix = ViewerFraming.modelMatrix(center, half) ?: return
+        val scale = matrix[0]
+        stats = stats.copy(
+            boxAfter = "min ${formatVec(FloatArray(3) { (min[it] - center[it]) * scale })} " +
+                "max ${formatVec(FloatArray(3) { (max[it] - center[it]) * scale })}",
+        )
+
+        val transforms = engine.transformManager
+        var instance = transforms.getInstance(current.root)
+        if (instance == 0) {
+            transforms.create(current.root)
+            instance = transforms.getInstance(current.root)
+        }
+        if (instance == 0) return
+        transforms.setTransform(instance, matrix)
+        stats = stats.copy(transformApplied = true)
+    }
+}
