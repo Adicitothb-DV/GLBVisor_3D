@@ -19,11 +19,19 @@ final class AssetSource extends ViewerSource {
 
 /// GLB elegido en el telefono (content:// o file://).
 final class FileSource extends ViewerSource {
-  const FileSource({required this.uri, required this.name, this.sizeBytes});
+  const FileSource({
+    required this.uri,
+    required this.name,
+    this.sizeBytes,
+    this.persistable = false,
+  });
 
   final String uri;
   final String name;
   final int? sizeBytes;
+
+  /// El sistema concedio permiso de lectura persistente.
+  final bool persistable;
 
   @override
   String get title => name;

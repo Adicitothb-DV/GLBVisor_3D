@@ -177,6 +177,16 @@ class GlbVisorViewerPlugin :
                 getInitialFile(result)
                 return
             }
+
+            "releaseUri" -> {
+                releaseUri(call, result)
+                return
+            }
+
+            "checkUri" -> {
+                checkUri(call, result)
+                return
+            }
         }
 
         val currentContext = context
@@ -291,6 +301,57 @@ class GlbVisorViewerPlugin :
      */
     private fun persist(currentContext: Context, uri: Uri): Boolean =
         FileIntentSupport.persist(currentContext, uri)
+
+    /** Libera un permiso persistente previamente concedido. */
+    private fun releaseUri(call: MethodCall, result: MethodChannel.Result) {
+        val uriValue = call.argument<Any?>("uri")
+        val raw = ChannelArgs.text(uriValue)
+            ?: return invalid(result, "uri", "una URI de archivo no vacia", uriValue)
+        val uri = try {
+            Uri.parse(raw)
+        } catch (error: Throwable) {
+            return invalid(result, "uri", "una URI de archivo valida", uriValue)
+        }
+        if (uri.scheme.isNullOrBlank()) {
+            return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
+        }
+        val currentContext = context
+        if (currentContext == null) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "El plugin no esta adjunto al motor de Flutter.",
+                null,
+            )
+            return
+        }
+        FileIntentSupport.releasePersistable(currentContext, uri)
+        result.success(null)
+    }
+
+    /** Comprueba rapidamente si el archivo sigue accesible. */
+    private fun checkUri(call: MethodCall, result: MethodChannel.Result) {
+        val uriValue = call.argument<Any?>("uri")
+        val raw = ChannelArgs.text(uriValue)
+            ?: return invalid(result, "uri", "una URI de archivo no vacia", uriValue)
+        val uri = try {
+            Uri.parse(raw)
+        } catch (error: Throwable) {
+            return invalid(result, "uri", "una URI de archivo valida", uriValue)
+        }
+        if (uri.scheme.isNullOrBlank()) {
+            return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
+        }
+        val currentContext = context
+        if (currentContext == null) {
+            result.error(
+                ViewerErrorCodes.ENGINE_ERROR,
+                "El plugin no esta adjunto al motor de Flutter.",
+                null,
+            )
+            return
+        }
+        result.success(FileIntentSupport.isAccessible(currentContext, uri))
+    }
 
     private fun cancelPick() {
         val result = pendingPick ?: return

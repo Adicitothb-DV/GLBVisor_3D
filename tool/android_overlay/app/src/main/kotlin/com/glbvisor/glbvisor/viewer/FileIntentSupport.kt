@@ -102,6 +102,50 @@ internal object FileIntentSupport {
         }
     }
 
+    /**
+     * Libera un permiso persistente concedido previamente. Ignora errores.
+     */
+    fun releasePersistable(context: Context, uri: Uri) {
+        if (uri.scheme != "content") return
+        try {
+            context.contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (error: Throwable) {
+            Log.i(TAG, "No se pudo liberar el permiso de $uri", error)
+        }
+    }
+
+    /**
+     * Comprobacion rapida de accesibilidad: abre el descriptor y lo cierra sin
+     * leer contenido. Devuelve false si el archivo ya no esta disponible.
+     */
+    fun isAccessible(context: Context, uri: Uri): Boolean {
+        return try {
+            when (uri.scheme?.lowercase()) {
+                "file" -> {
+                    val path = uri.path ?: return false
+                    java.io.File(path).canRead()
+                }
+                "content" -> {
+                    val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+                    if (descriptor == null) return false
+                    try {
+                        descriptor.close()
+                    } catch (_: Throwable) {
+                        // Ignorar.
+                    }
+                    true
+                }
+                else -> false
+            }
+        } catch (error: Throwable) {
+            Log.i(TAG, "Archivo no disponible: $uri", error)
+            false
+        }
+    }
+
     private fun fallbackName(uri: Uri): String {
         val last = uri.lastPathSegment?.substringAfterLast('/')
         return last?.takeIf { it.isNotBlank() } ?: "modelo.glb"

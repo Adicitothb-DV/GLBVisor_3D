@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_navigator.dart';
 import '../../app/routes.dart';
+import '../../core/format/file_size.dart';
+import '../../core/format/relative_date.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_motion.dart';
 import '../../core/theme/app_spacing.dart';
@@ -12,11 +16,15 @@ import '../viewer/data/filament_channel.dart';
 import '../viewer/data/picked_file.dart';
 import '../viewer/data/viewer_error_messages.dart';
 import '../viewer/data/viewer_source.dart';
+import 'data/recents_controller.dart';
+import 'data/recent_file.dart';
 import 'widgets/cube_illustration.dart';
 
 /// Pantalla inicial: presentacion, acciones principales y recientes.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.recentsController});
+
+  final RecentsController? recentsController;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -209,7 +217,9 @@ class _HomeScreenState extends State<HomeScreen>
                         _Entrance(
                           animation: _entrance,
                           start: 0.32,
-                          child: const _RecentSection(),
+                          child: _RecentSection(
+                            controller: widget.recentsController,
+                          ),
                         ),
                       ],
                     ),
@@ -256,67 +266,314 @@ class _Entrance extends StatelessWidget {
 }
 
 /// Seccion "Recientes".
-///
-/// Estructura lista para el historial: cuando exista, la lista de tarjetas
-/// (nombre, tamano, fecha y miniatura) reemplaza al estado vacio.
 class _RecentSection extends StatelessWidget {
-  const _RecentSection();
+  const _RecentSection({this.controller});
+
+  final RecentsController? controller;
+
+  RecentsController get _controller => controller ?? recentsController;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (BuildContext context, Widget? _) {
+        final ThemeData theme = Theme.of(context);
+        final bool isDark = theme.brightness == Brightness.dark;
+        final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+        final List<RecentFile> entries = _controller.entries;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text('Recientes', style: theme.textTheme.titleLarge),
+                ),
+                if (entries.isNotEmpty)
+                  TextButton(
+                    onPressed: () => _confirmClear(context),
+                    child: const Text('Borrar todo'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            if (entries.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.xl,
+                  vertical: AppSpacing.xl,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  borderRadius: AppRadius.mdAll,
+                  border: Border.all(color: palette.border),
+                ),
+                child: Column(
+                  children: <Widget>[
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: palette.accent.withValues(alpha: 0.10),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.inventory_2_outlined,
+                        size: 26,
+                        color: palette.accent,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    Text(
+                      'Aún no hay archivos recientes.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      'Los modelos que abras aparecerán aquí.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Column(
+                children: entries
+                    .map(
+                      (RecentFile file) =>
+                          _RecentCard(file: file, controller: _controller),
+                    )
+                    .toList(growable: false),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmClear(BuildContext context) async {
+    final bool? ok = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (BuildContext ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  '¿Borrar todos los recientes?',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  'Se quitarán de la lista. Los archivos no se eliminan.',
+                  style: Theme.of(ctx).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                AppButton(
+                  label: 'Borrar todo',
+                  icon: Icons.delete_outline_rounded,
+                  expand: true,
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                AppButton(
+                  label: 'Cancelar',
+                  variant: AppButtonVariant.secondary,
+                  expand: true,
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (ok == true) {
+      await _controller.clear();
+    }
+  }
+}
+
+class _RecentCard extends StatelessWidget {
+  const _RecentCard({required this.file, this.controller});
+
+  final RecentFile file;
+  final RecentsController? controller;
+
+  RecentsController get _controller => controller ?? recentsController;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool isDark = theme.brightness == Brightness.dark;
     final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final bool available = _controller.isAvailable(file);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text('Recientes', style: theme.textTheme.titleLarge),
-        const SizedBox(height: AppSpacing.md),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.xl,
-            vertical: AppSpacing.xl,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Opacity(
+        opacity: available ? 1 : 0.45,
+        child: Dismissible(
+          key: ValueKey<String>(file.uri),
+          direction: DismissDirection.endToStart,
+          background: Container(
+            alignment: Alignment.centerRight,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+            decoration: BoxDecoration(
+              color: palette.error.withValues(alpha: 0.12),
+              borderRadius: AppRadius.mdAll,
+            ),
+            child: Icon(Icons.delete_outline_rounded, color: palette.error),
           ),
-          decoration: BoxDecoration(
+          onDismissed: (_) async {
+            await _controller.remove(file);
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: const Text('Quitado'),
+                action: SnackBarAction(
+                  label: 'Deshacer',
+                  onPressed: () {
+                    unawaited(_controller.add(file));
+                  },
+                ),
+              ),
+            );
+          },
+          child: Material(
             color: palette.surface,
             borderRadius: AppRadius.mdAll,
-            border: Border.all(color: palette.border),
-          ),
-          child: Column(
-            children: <Widget>[
-              Container(
-                width: 56,
-                height: 56,
+            child: InkWell(
+              borderRadius: AppRadius.mdAll,
+              onTap: () {
+                if (!available) {
+                  _showUnavailable(context, file);
+                  return;
+                }
+                openViewer(
+                  FileSource(
+                    uri: file.uri,
+                    name: file.name,
+                    sizeBytes: file.sizeBytes,
+                    persistable: false,
+                  ),
+                );
+              },
+              child: Container(
+                padding: const EdgeInsets.all(AppSpacing.md),
                 decoration: BoxDecoration(
-                  color: palette.accent.withValues(alpha: 0.10),
-                  shape: BoxShape.circle,
+                  borderRadius: AppRadius.mdAll,
+                  border: Border.all(color: palette.border),
                 ),
-                child: Icon(
-                  Icons.inventory_2_outlined,
-                  size: 26,
-                  color: palette.accent,
+                child: Row(
+                  children: <Widget>[
+                    // Placeholder de miniatura futura.
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: palette.accent.withValues(alpha: 0.10),
+                        borderRadius: AppRadius.smAll,
+                      ),
+                      child: Icon(
+                        Icons.view_in_ar_rounded,
+                        color: palette.accent,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            file.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${formatFileSize(file.sizeBytes)} · ${formatRelativeDate(file.lastOpenedMs)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                          if (!available)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                'No disponible',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: palette.error,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      icon: const Icon(Icons.more_vert_rounded),
+                      onSelected: (String value) {
+                        if (value == 'remove') {
+                          unawaited(_controller.remove(file));
+                        }
+                      },
+                      itemBuilder: (BuildContext ctx) =>
+                          const <PopupMenuEntry<String>>[
+                        PopupMenuItem<String>(
+                          value: 'remove',
+                          child: Text('Quitar de recientes'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: AppSpacing.lg),
-              Text(
-                'Aún no hay archivos recientes.',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                'Los modelos que abras aparecerán aquí.',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: palette.textSecondary,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
-      ],
+      ),
+    );
+  }
+
+  void _showUnavailable(BuildContext context, RecentFile file) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) {
+        return AlertDialog(
+          title: const Text('Archivo no disponible'),
+          content: const Text(
+            'El archivo ya no está accesible. Puede que se haya movido o '
+            'eliminado.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cerrar'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                unawaited(_controller.remove(file));
+              },
+              child: const Text('Quitar'),
+            ),
+          ],
+        );
+      },
     );
   }
 }

@@ -34,12 +34,17 @@ class ViewerController extends ChangeNotifier {
   /// descartan cuando el usuario abre otro archivo.
   int _loadGeneration = 0;
 
+  /// Numero de la carga actual (para saber si ya se registro en recientes).
+  int get loadGeneration => _loadGeneration;
+
   ViewerStatus get status => _status;
   int? get textureId => _textureId;
   String? get errorCode => _errorCode;
   String? get errorMessage => _errorMessage;
   bool get autoRotate => _autoRotate;
   ViewerDiagnostics? get diagnostics => _diagnostics;
+
+  ViewerSource? get source => _source;
 
   /// Resultado del ultimo cambio de origen de textura (prueba temporal).
   String? get probeMessage => _probeMessage;

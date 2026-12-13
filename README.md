@@ -13,6 +13,9 @@ conexión de red para usarla.
 - Inicio con acceso al selector de archivos, al modelo de ejemplo y a Ajustes.
 - Apertura de archivos `.glb` mediante el selector del sistema (SAF) o desde
   otra aplicación con **Abrir con**.
+- Los archivos abiertos con **Abrir con** solo se agregan a **Recientes** si
+  Android concede permiso de lectura persistente; si no se concede, el archivo
+  se abre con normalidad pero no aparece en Recientes.
 - Lectura nativa de URI `content://` y `file://`; los bytes del modelo no se
   envían por el canal Flutter.
 - Validación de cabecera y versión GLB, longitud declarada, primer bloque JSON,

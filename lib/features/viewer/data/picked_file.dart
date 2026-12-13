@@ -34,7 +34,7 @@ class PickedFile {
   final bool persistable;
 
   ViewerSource toSource() =>
-      FileSource(uri: uri, name: name, sizeBytes: sizeBytes);
+      FileSource(uri: uri, name: name, sizeBytes: sizeBytes, persistable: persistable);
 
   static String _fallbackName(String uri) {
     final Uri parsed = Uri.tryParse(uri) ?? Uri();

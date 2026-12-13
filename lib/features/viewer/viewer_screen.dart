@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_navigator.dart';
+import '../../features/home/data/recents_controller.dart';
 import '../../core/format/file_size.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
@@ -36,6 +37,7 @@ class _ViewerScreenState extends State<ViewerScreen> {
   final ViewerController _controller = ViewerController();
   late ViewerSource _source;
   bool _loadRequested = false;
+  int _lastRecordedGeneration = 0;
   bool _showDiagnostics = false;
   Timer? _diagnosticsTimer;
 
@@ -47,14 +49,31 @@ class _ViewerScreenState extends State<ViewerScreen> {
     _diagnosticsTimer = Timer.periodic(_diagnosticsInterval, (Timer _) {
       unawaited(_controller.refreshDiagnostics());
     });
+    _controller.addListener(_maybeRecordRecent);
   }
 
   @override
   void dispose() {
+    _controller.removeListener(_maybeRecordRecent);
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _maybeRecordRecent() {
+    if (!mounted) return;
+    if (_controller.status != ViewerStatus.ready) return;
+    if (_controller.loadGeneration == _lastRecordedGeneration) return;
+    final ViewerSource source = _source;
+    if (source is! FileSource) return;
+    _lastRecordedGeneration = _controller.loadGeneration;
+    unawaited(
+      recentsController.recordOpen(
+        source,
+        persistable: source.persistable,
+      ),
+    );
   }
 
   void _replaceSource(ViewerSource next) {

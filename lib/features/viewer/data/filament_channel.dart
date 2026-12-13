@@ -333,6 +333,19 @@ class FilamentChannel {
     return ViewerDiagnostics.fromMap(raw ?? const <Object?, Object?>{});
   }
 
+  /// Libera el permiso persistente de una URI (si lo habia).
+  Future<void> releaseUri(String uri) {
+    return _invoke<void>('releaseUri', <String, Object?>{'uri': uri});
+  }
+
+  /// Comprueba rapidamente si el archivo sigue accesible.
+  Future<bool> checkUri(String uri) async {
+    final bool? result = await _invoke<bool>('checkUri', <String, Object?>{
+      'uri': uri,
+    });
+    return result ?? false;
+  }
+
   Future<void> dispose() {
     return _invoke<void>('dispose');
   }
