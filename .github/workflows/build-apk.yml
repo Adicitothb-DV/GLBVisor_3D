@@ -1,0 +1,114 @@
+name: Build APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-android:
+    name: Check android/
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.check.outputs.android }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check android folder
+        id: check
+        run: |
+          if [ -d android ]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Bootstrap Android::Ejecuta primero Bootstrap Android (pestana Actions) para crear la carpeta android/."
+            echo "### Ejecuta primero Bootstrap Android" >> "$GITHUB_STEP_SUMMARY"
+            echo "La carpeta android/ no existe. Ve a Actions, ejecuta el workflow **Bootstrap Android** y vuelve a lanzar este build." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    name: Build release APKs
+    needs: check-android
+    if: needs.check-android.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+
+      - name: Build APK
+        run: flutter build apk --release --split-per-abi
+
+      - name: Prepare APK files
+        run: |
+          mkdir -p dist
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            src="build/app/outputs/flutter-apk/app-${abi}-release.apk"
+            if [ -f "$src" ]; then
+              cp "$src" "dist/GLBVisor-${GITHUB_RUN_NUMBER}-${abi}.apk"
+            fi
+          done
+          ls -l dist
+
+      - name: Upload arm64-v8a APK (principal)
+        uses: actions/upload-artifact@v7
+        with:
+          name: GLBVisor-${{ github.run_number }}-arm64-v8a.apk
+          path: dist/GLBVisor-${{ github.run_number }}-arm64-v8a.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload armeabi-v7a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: GLBVisor-${{ github.run_number }}-armeabi-v7a.apk
+          path: dist/GLBVisor-${{ github.run_number }}-armeabi-v7a.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload x86_64 APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: GLBVisor-${{ github.run_number }}-x86_64.apk
+          path: dist/GLBVisor-${{ github.run_number }}-x86_64.apk
+          retention-days: 14
+          if-no-files-found: error
