@@ -1,0 +1,107 @@
+name: Bootstrap Android
+
+# Crea la carpeta android/ con la plantilla actual de Flutter y la sube al repositorio.
+# La plantilla se genera FUERA del repo ($RUNNER_TEMP/gen) y solo se copia android/.
+# Al final aplica el overlay de Filament (minSdk, compileSdk, dependencias, Kotlin).
+# Ejecutar a mano desde la pestana Actions.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    name: Create android/ and push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Check android folder
+        id: check
+        run: |
+          if [ -d android ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "android/ ya existe. Se omite la generacion; solo se aplica el overlay."
+            echo "android/ ya existia: no se genera de nuevo, solo se aplica el overlay." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "android/ no existe. Se genera en \$RUNNER_TEMP/gen y se copia solo android/."
+            echo "android/ no existia: se genera en un directorio temporal y se copia solo android/." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Generate android/ outside the repo
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          # flutter create nunca se ejecuta dentro del repo: se usa un directorio temporal.
+          GEN="$RUNNER_TEMP/gen"
+          rm -rf "$GEN"
+          mkdir -p "$GEN"
+          cd "$GEN"
+          flutter create . --platforms=android --org com.glbvisor --project-name glbvisor
+          test -d "$GEN/android"
+          cp -R "$GEN/android" "$GITHUB_WORKSPACE/android"
+          test -f "$GITHUB_WORKSPACE/android/app/build.gradle.kts"
+          echo "android/ copiado al repositorio."
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Apply Filament overlay
+        run: |
+          # Copia el codigo Kotlin del visor y ajusta Gradle (minSdk 26, compileSdk 37,
+          # dependencias de Filament, noCompress, ProGuard y wrapper versionado).
+          # Es idempotente.
+          python3 tool/apply_android_overlay.py
+
+      - name: Check Gradle wrapper
+        run: |
+          # Refuerzo: se agregan igualmente por si el .gitignore cambia de formato.
+          git add -f android/gradlew
+          git add -f android/gradlew.bat
+          git add -f android/gradle/wrapper/gradle-wrapper.jar
+          for f in android/gradlew android/gradlew.bat android/gradle/wrapper/gradle-wrapper.jar; do
+            test -e "$f" && echo "presente: $f" || echo "AVISO: falta $f"
+          done
+
+      - name: Show changes
+        run: |
+          git status --porcelain
+          git diff --stat
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Sin cambios que subir." >> "$GITHUB_STEP_SUMMARY"
+            echo "Sin cambios que subir."
+            exit 0
+          fi
+          git status --porcelain
+          git commit -m "Bootstrap Android platform (flutter create, minSdk 26, Filament overlay)"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
