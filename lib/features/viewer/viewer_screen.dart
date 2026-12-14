@@ -70,7 +70,9 @@ class _ViewerScreenState extends State<ViewerScreen> {
     _lastRecordedGeneration = _controller.loadGeneration;
     unawaited(
       recentsController.recordOpen(
-        source,
+        uri: source.uri,
+        name: source.name,
+        sizeBytes: source.sizeBytes,
         persistable: source.persistable,
       ),
     );

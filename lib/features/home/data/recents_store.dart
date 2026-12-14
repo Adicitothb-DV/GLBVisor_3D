@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/uri/file_uri.dart';
 import 'recent_file.dart';
 import 'recents_storage.dart';
 
@@ -14,42 +15,47 @@ class RecentsStore {
     SharedPreferencesAsync? asyncPreferences,
     RecentsStorage? storage,
     String key = 'glbvisor_recents_v1',
-    int maxEntries = 20,
-  })  : _key = key,
-        _maxEntries = maxEntries,
-        _storage = storage ??
-            (prefs != null
-                ? LegacySharedPreferencesStorage(prefs, key: key)
-                : (preferences != null
-                    ? LegacySharedPreferencesStorage(preferences, key: key)
-                    : (asyncPrefs != null
-                        ? AsyncSharedPreferencesStorage(asyncPrefs, key: key)
-                        : (asyncPreferences != null
-                            ? AsyncSharedPreferencesStorage(asyncPreferences, key: key)
-                            : LazyLegacySharedPreferencesStorage(key: key)))));
+    this.maxEntries = 20,
+  }) : _key = key,
+       _storage =
+           storage ??
+           (prefs != null
+               ? LegacySharedPreferencesStorage(prefs, key: key)
+               : (preferences != null
+                     ? LegacySharedPreferencesStorage(preferences, key: key)
+                     : (asyncPrefs != null
+                           ? AsyncSharedPreferencesStorage(asyncPrefs, key: key)
+                           : (asyncPreferences != null
+                                 ? AsyncSharedPreferencesStorage(
+                                     asyncPreferences,
+                                     key: key,
+                                   )
+                                 : LazyLegacySharedPreferencesStorage(
+                                     key: key,
+                                   )))));
 
   /// Constructor posicional para compatibilidad con pruebas que inyectan prefs.
   RecentsStore.fromPrefs(
-    dynamic prefs, {
+    Object prefs, {
     String key = 'glbvisor_recents_v1',
     int maxEntries = 20,
   }) : this(
-          prefs: prefs is SharedPreferences ? prefs : null,
-          asyncPrefs: prefs is SharedPreferencesAsync ? prefs : null,
-          key: key,
-          maxEntries: maxEntries,
-        );
+         prefs: prefs is SharedPreferences ? prefs : null,
+         asyncPrefs: prefs is SharedPreferencesAsync ? prefs : null,
+         key: key,
+         maxEntries: maxEntries,
+       );
 
   final String _key;
-  final int _maxEntries;
+  final int maxEntries;
   final RecentsStorage _storage;
 
   List<RecentFile> _entries = <RecentFile>[];
+  final List<String> _discardedValidUris = <String>[];
 
   static const int defaultMaxEntries = 20;
 
-  int get maxEntries => _maxEntries;
-  int get limit => _maxEntries;
+  int get limit => maxEntries;
   String get storageKey => _key;
 
   /// Entradas ordenadas por lastOpened descendente.
@@ -65,40 +71,67 @@ class RecentsStore {
   bool get isEmpty => _entries.isEmpty;
   bool get isNotEmpty => _entries.isNotEmpty;
 
+  /// Valid discarded URIs whose persistable permission should be released.
+  List<String> takeDiscardedValidUris() {
+    final List<String> uris = List<String>.unmodifiable(_discardedValidUris);
+    _discardedValidUris.clear();
+    return uris;
+  }
+
   Future<void> load() async {
-    try {
-      final String? raw = await _storage.read();
-      if (raw == null || raw.trim().isEmpty) {
-        _entries = <RecentFile>[];
-        return;
-      }
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! Map) {
-        _entries = <RecentFile>[];
-        return;
-      }
-      final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
-      final int version = map['version'] is num ? (map['version'] as num).toInt() : 1;
-      // Version is informational; we accept v1.
-      if (version < 1) {
-        _entries = <RecentFile>[];
-        return;
-      }
-      final Object? list = map['entries'];
-      if (list is! List) {
-        _entries = <RecentFile>[];
-        return;
-      }
-      final List<RecentFile> parsed = <RecentFile>[];
-      for (final Object? item in list) {
-        final RecentFile? recent = RecentFile.tryFromJson(item);
-        if (recent != null && recent.uri.isNotEmpty) parsed.add(recent);
-      }
-      _entries = _sortAndTrim(parsed);
-    } catch (_) {
-      // JSON corrupto o cualquier error: lista vacia, sin crashear.
+    _discardedValidUris.clear();
+    final String? raw = await _storage.read();
+    if (raw == null || raw.trim().isEmpty) {
       _entries = <RecentFile>[];
+      return;
     }
+
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      await _clearStoredEntries();
+      return;
+    }
+    if (decoded is! Map) {
+      await _clearStoredEntries();
+      return;
+    }
+
+    final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
+    final int version = map['version'] is num
+        ? (map['version'] as num).toInt()
+        : 1;
+    final Object? list = map['entries'];
+    if (version < 1 || list is! List) {
+      await _clearStoredEntries();
+      return;
+    }
+
+    final List<RecentFile> parsed = <RecentFile>[];
+    var changed = false;
+    for (final Object? item in list) {
+      final String? uri = _rawUri(item);
+      final RecentFile? recent = RecentFile.tryFromJson(item);
+      if (recent == null || !isSupportedFileUri(recent.uri)) {
+        changed = true;
+        if (uri != null && isSupportedFileUri(uri)) {
+          _discardedValidUris.add(uri);
+        }
+        continue;
+      }
+      parsed.add(recent);
+    }
+
+    _entries = _sortAndTrim(parsed);
+    changed =
+        changed ||
+        parsed.length != _entries.length ||
+        parsed.asMap().entries.any(
+          (MapEntry<int, RecentFile> entry) =>
+              entry.value != _entries[entry.key],
+        );
+    if (changed) await _persist();
   }
 
   Future<void> init() => load();
@@ -107,17 +140,28 @@ class RecentsStore {
   Future<void> reload() => load();
 
   Future<void> add(RecentFile file) async {
-    if (file.uri.trim().isEmpty) return;
-    final List<RecentFile> next = List<RecentFile>.from(_entries);
-    // Deduplica por uri.
-    next.removeWhere((RecentFile e) => e.uri == file.uri);
-    // Respaldo: por name + sizeBytes.
-    next.removeWhere(
-      (RecentFile e) =>
-          e.name == file.name && e.sizeBytes == file.sizeBytes && file.sizeBytes != null,
+    if (!isSupportedFileUri(file.uri)) return;
+    _discardedValidUris.clear();
+    final List<RecentFile> duplicates = _entries
+        .where(
+          (RecentFile entry) =>
+              entry.uri == file.uri ||
+              (entry.name == file.name && entry.sizeBytes == file.sizeBytes),
+        )
+        .toList(growable: false);
+    _discardedValidUris.addAll(
+      duplicates
+          .where((RecentFile entry) => entry.uri != file.uri)
+          .map((RecentFile entry) => entry.uri),
     );
-    next.insert(0, file);
-    _entries = _sortAndTrim(next);
+    final List<RecentFile> remaining = _entries
+        .where(
+          (RecentFile entry) =>
+              entry.uri != file.uri &&
+              (entry.name != file.name || entry.sizeBytes != file.sizeBytes),
+        )
+        .toList(growable: false);
+    _entries = _sortAndTrim(<RecentFile>[file, ...remaining]);
     await _persist();
   }
 
@@ -152,7 +196,7 @@ class RecentsStore {
     await _persist();
   }
 
-  Future<void> removeRecent(dynamic value) async {
+  Future<void> removeRecent(Object value) async {
     if (value is RecentFile) {
       await remove(value);
     } else if (value is String) {
@@ -178,12 +222,39 @@ class RecentsStore {
 
   List<RecentFile> _sortAndTrim(List<RecentFile> list) {
     final List<RecentFile> sorted = List<RecentFile>.from(list);
-    sorted.sort((RecentFile a, RecentFile b) =>
-        b.lastOpenedMs.compareTo(a.lastOpenedMs));
-    if (sorted.length > _maxEntries) {
-      return sorted.sublist(0, _maxEntries);
+    sorted.sort(
+      (RecentFile a, RecentFile b) => b.lastOpenedMs.compareTo(a.lastOpenedMs),
+    );
+    final Set<String> seenUris = <String>{};
+    final Set<(String, int?)> seenNamesAndSizes = <(String, int?)>{};
+    final List<RecentFile> unique = <RecentFile>[];
+    for (final RecentFile file in sorted) {
+      if (!seenUris.add(file.uri)) continue;
+      final (String, int?) identity = (file.name, file.sizeBytes);
+      if (!seenNamesAndSizes.add(identity)) {
+        _discardedValidUris.add(file.uri);
+        continue;
+      }
+      unique.add(file);
     }
-    return sorted;
+    if (unique.length > maxEntries) {
+      _discardedValidUris.addAll(
+        unique.skip(maxEntries).map((RecentFile file) => file.uri),
+      );
+      return unique.sublist(0, maxEntries);
+    }
+    return unique;
+  }
+
+  String? _rawUri(Object? raw) {
+    if (raw is! Map) return null;
+    final Object? uri = raw['uri'];
+    return uri is String ? uri.trim() : null;
+  }
+
+  Future<void> _clearStoredEntries() async {
+    _entries = <RecentFile>[];
+    await _storage.write(null);
   }
 
   Future<void> _persist() async {

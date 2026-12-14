@@ -312,7 +312,7 @@ class GlbVisorViewerPlugin :
         } catch (error: Throwable) {
             return invalid(result, "uri", "una URI de archivo valida", uriValue)
         }
-        if (uri.scheme.isNullOrBlank()) {
+        if (uri.scheme?.lowercase() !in setOf("content", "file")) {
             return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
         }
         val currentContext = context
@@ -338,7 +338,7 @@ class GlbVisorViewerPlugin :
         } catch (error: Throwable) {
             return invalid(result, "uri", "una URI de archivo valida", uriValue)
         }
-        if (uri.scheme.isNullOrBlank()) {
+        if (uri.scheme?.lowercase() !in setOf("content", "file")) {
             return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
         }
         val currentContext = context
@@ -427,7 +427,7 @@ class GlbVisorViewerPlugin :
         } catch (error: Throwable) {
             return invalid(result, "uri", "una URI de archivo valida", uriValue)
         }
-        if (uri.scheme.isNullOrBlank()) {
+        if (uri.scheme?.lowercase() !in setOf("content", "file")) {
             return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
         }
         val nameValue = call.argument<Any?>("name")

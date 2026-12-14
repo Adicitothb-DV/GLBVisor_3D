@@ -10,16 +10,16 @@ String formatRelativeDate(
   final DateTime current = now ?? DateTime.now();
   final Duration diff = current.difference(opened);
 
-  if (diff.inMinutes < 1) return 'ahora';
-  if (diff.inMinutes < 60) return 'hace ${diff.inMinutes} min';
-  if (diff.inHours < 24 && diff.inDays == 0) return 'hace ${diff.inHours} h';
+  if (diff.isNegative) return 'ahora';
 
-  // Ayer: el dia calendario anterior.
+  // Ayer: el dia calendario anterior, aunque aun no hayan pasado 24 horas.
   final DateTime openedDay = DateTime(opened.year, opened.month, opened.day);
   final DateTime currentDay = DateTime(current.year, current.month, current.day);
   if (currentDay.difference(openedDay).inDays == 1) return 'ayer';
 
-  if (diff.isNegative) return 'ahora';
+  if (diff.inMinutes < 1) return 'ahora';
+  if (diff.inMinutes < 60) return 'hace ${diff.inMinutes} min';
+  if (diff.inHours < 24 && diff.inDays == 0) return 'hace ${diff.inHours} h';
 
   return '${opened.day} ${_monthAbbrev(opened.month)}';
 }

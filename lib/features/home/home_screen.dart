@@ -436,9 +436,13 @@ class _RecentCard extends StatelessWidget {
             child: Icon(Icons.delete_outline_rounded, color: palette.error),
           ),
           onDismissed: (_) async {
-            await _controller.remove(file);
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
+            await _controller.remove(file, releasePermission: false);
+            if (!context.mounted) {
+              await _controller.releaseUri(file);
+              return;
+            }
+            final ScaffoldFeatureController<SnackBar, SnackBarClosedReason>
+            snackbar = ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: const Text('Quitado'),
                 action: SnackBarAction(
@@ -448,6 +452,13 @@ class _RecentCard extends StatelessWidget {
                   },
                 ),
               ),
+            );
+            unawaited(
+              snackbar.closed.then((SnackBarClosedReason reason) async {
+                if (reason != SnackBarClosedReason.action) {
+                  await _controller.releaseUri(file);
+                }
+              }),
             );
           },
           child: Material(
@@ -465,7 +476,7 @@ class _RecentCard extends StatelessWidget {
                     uri: file.uri,
                     name: file.name,
                     sizeBytes: file.sizeBytes,
-                    persistable: false,
+                    persistable: true,
                   ),
                 );
               },
@@ -503,7 +514,9 @@ class _RecentCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${formatFileSize(file.sizeBytes)} · ${formatRelativeDate(file.lastOpenedMs)}',
+                            file.sizeBytes == null
+                                ? formatRelativeDate(file.lastOpenedMs)
+                                : '${formatFileSize(file.sizeBytes)} · ${formatRelativeDate(file.lastOpenedMs)}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(

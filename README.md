@@ -16,6 +16,9 @@ conexión de red para usarla.
 - Los archivos abiertos con **Abrir con** solo se agregan a **Recientes** si
   Android concede permiso de lectura persistente; si no se concede, el archivo
   se abre con normalidad pero no aparece en Recientes.
+- **Recientes** conserva hasta 20 modelos abiertos correctamente desde URI
+  persistentes o `file://`; no agrega el modelo de ejemplo ni cargas fallidas.
+  Los permisos persistentes se liberan al quitar definitivamente una entrada.
 - Lectura nativa de URI `content://` y `file://`; los bytes del modelo no se
   envían por el canal Flutter.
 - Validación de cabecera y versión GLB, longitud declarada, primer bloque JSON,
@@ -30,8 +33,8 @@ conexión de red para usarla.
 - Temas claro y oscuro, diseño Material 3, fuente Inter, animaciones de inicio
   y respeto por las áreas seguras del dispositivo.
 
-**Aún no implementado:** historial persistente de recientes, gestos para
-orbitar/desplazar/zoom, caja envolvente y medidas, vistas predefinidas,
+**Aún no implementado:** gestos para orbitar/desplazar/zoom, caja envolvente y
+medidas, vistas predefinidas,
 reproducción de animaciones del modelo y ajustes funcionales. La pantalla de
 Ajustes es actualmente un marcador.
 

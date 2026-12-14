@@ -1,3 +1,4 @@
+import '../../../core/uri/file_uri.dart';
 import 'viewer_source.dart';
 
 /// Archivo de datos devuelto por el lado nativo (selector o "Abrir con...").
@@ -13,7 +14,7 @@ class PickedFile {
   static PickedFile? fromMap(Object? raw) {
     if (raw is! Map) return null;
     final Object? uri = raw['uri'];
-    if (uri is! String || uri.trim().isEmpty) return null;
+    if (uri is! String || !isSupportedFileUri(uri)) return null;
     final Object? name = raw['name'];
     final Object? size = raw['sizeBytes'];
     return PickedFile(
