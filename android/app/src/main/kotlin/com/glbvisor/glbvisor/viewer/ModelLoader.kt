@@ -255,7 +255,7 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     private fun calculateBounds(current: FilamentAsset): AxisAlignedBounds? {
         val renderables = engine.renderableManager
         val transforms = engine.transformManager
-        val nodeBounds = current.renderableEntities.mapNotNull { entity ->
+        val nodeBounds = current.renderableEntities.asList().mapNotNull { entity ->
             if (!renderables.hasComponent(entity)) return@mapNotNull null
             val renderable = renderables.getInstance(entity)
             val transform = transforms.getInstance(entity)
