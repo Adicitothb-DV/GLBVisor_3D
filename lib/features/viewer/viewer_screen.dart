@@ -1056,7 +1056,7 @@ class _MeasurementPanel extends StatelessWidget {
       child: GlassPanel(
         blur: false,
         opacity: 0.88,
-        borderRadius: AppRadius.mdAll,
+        borderRadius: AppRadius.md,
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.md,
           vertical: AppSpacing.xs,
