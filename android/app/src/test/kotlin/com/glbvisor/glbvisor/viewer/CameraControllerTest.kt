@@ -5,7 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 class CameraControllerTest {
     private fun controller() = CameraController(
@@ -27,9 +30,73 @@ class CameraControllerTest {
         assertEquals(-89f, camera.pose.pitchDegrees, 0f)
 
         camera.onZoom(0.001f)
-        assertEquals(1f, camera.pose.distance, 0f)
-        camera.onZoom(1000f)
         assertEquals(16f, camera.pose.distance, 0f)
+        camera.onZoom(1000f)
+        assertEquals(1f, camera.pose.distance, 0f)
+    }
+
+    @Test
+    fun abrirLosDedosAcercaYPellizcarAleja() {
+        val camera = controller()
+
+        camera.onZoom(1.2f)
+        assertEquals(4f / 1.2f, camera.pose.distance, 0.0001f)
+
+        camera.onZoom(0.8f)
+        assertEquals((4f / 1.2f) / 0.8f, camera.pose.distance, 0.0001f)
+    }
+
+    @Test
+    fun unaOrbitaDeCienPixelesGiraVeintiochoGrados() {
+        val camera = controller()
+
+        camera.onOrbit(100f, 0f)
+
+        assertEquals(7f, camera.pose.yawDegrees, 0.0001f)
+    }
+
+    @Test
+    fun elPuntoDelMundoBajoElFocoNoSeDesplazaAlHacerZoom() {
+        val width = 1_600
+        val height = 900
+        val focalX = 1_100f
+        val focalY = 280f
+        val camera = CameraController(4f, height, 45.0).apply {
+            animateTo(pose.copy(yawDegrees = 35f, pitchDegrees = 15f), 0)
+        }
+        val pointBefore = worldPointUnderFocus(
+            camera.pose,
+            focalX,
+            focalY,
+            width,
+            height,
+        )
+
+        camera.onZoom(1.2f, focalX, focalY, width, height)
+
+        val pointAfter = worldPointUnderFocus(
+            camera.pose,
+            focalX,
+            focalY,
+            width,
+            height,
+        )
+        for (axis in pointBefore.indices) {
+            assertEquals(pointBefore[axis], pointAfter[axis], 0.00001)
+        }
+    }
+
+    @Test
+    fun zoomFocalRespetaLimitesDeDistanciaYPan() {
+        val camera = controller()
+
+        camera.onZoom(0.001f, 4_000f, -2_000f, 1_000, 1_000)
+        assertEquals(16f, camera.pose.distance, 0f)
+        assertTargetWithinLimit(camera)
+
+        camera.onZoom(1_000f, -3_000f, 5_000f, 1_000, 1_000)
+        assertEquals(1f, camera.pose.distance, 0f)
+        assertTargetWithinLimit(camera)
     }
 
     @Test
@@ -102,5 +169,40 @@ class CameraControllerTest {
         assertNotEquals(35f, camera.pose.yawDegrees)
         assertFalse(camera.update(50_000_000L))
         assertEquals(35f, camera.pose.yawDegrees, 0f)
+    }
+
+    private fun worldPointUnderFocus(
+        pose: CameraController.Pose,
+        focalX: Float,
+        focalY: Float,
+        width: Int,
+        height: Int,
+    ): DoubleArray {
+        val yaw = Math.toRadians(pose.yawDegrees.toDouble())
+        val pitch = Math.toRadians(pose.pitchDegrees.toDouble())
+        val ndcX = 2.0 * focalX / width - 1.0
+        val ndcY = 1.0 - 2.0 * focalY / height
+        val halfFovTangent = tan(Math.toRadians(45.0) / 2.0)
+        val horizontal = ndcX * pose.distance * halfFovTangent * width / height
+        val vertical = ndcY * pose.distance * halfFovTangent
+        val rightX = cos(yaw)
+        val rightZ = -sin(yaw)
+        val upX = -sin(yaw) * sin(pitch)
+        val upY = cos(pitch)
+        val upZ = -cos(yaw) * sin(pitch)
+        return doubleArrayOf(
+            pose.targetX + horizontal * rightX + vertical * upX,
+            pose.targetY + vertical * upY,
+            pose.targetZ + horizontal * rightZ + vertical * upZ,
+        )
+    }
+
+    private fun assertTargetWithinLimit(camera: CameraController) {
+        val targetLength = sqrt(
+            camera.pose.targetX * camera.pose.targetX +
+                camera.pose.targetY * camera.pose.targetY +
+                camera.pose.targetZ * camera.pose.targetZ,
+        )
+        assertTrue(targetLength <= CameraController.MAX_TARGET_RADIUS_FACTOR)
     }
 }

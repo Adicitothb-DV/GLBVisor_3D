@@ -341,14 +341,24 @@ class FilamentChannel {
     required double panDx,
     required double panDy,
     required double zoomFactor,
+    double? focalX,
+    double? focalY,
   }) {
-    return _invoke<void>('cameraGesture', <String, Object?>{
+    if ((focalX == null) != (focalY == null)) {
+      throw ArgumentError('focalX and focalY must be supplied together.');
+    }
+    final Map<String, Object?> arguments = <String, Object?>{
       'orbitDx': orbitDx,
       'orbitDy': orbitDy,
       'panDx': panDx,
       'panDy': panDy,
       'zoomFactor': zoomFactor,
-    });
+    };
+    if (focalX != null && focalY != null) {
+      arguments['focalX'] = focalX;
+      arguments['focalY'] = focalY;
+    }
+    return _invoke<void>('cameraGesture', arguments);
   }
 
   Future<void> cameraFling({required double vx, required double vy}) {

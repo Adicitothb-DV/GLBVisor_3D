@@ -432,10 +432,12 @@ internal class ViewerSession(
         panDx: Float,
         panDy: Float,
         zoomFactor: Float,
+        focalX: Float?,
+        focalY: Float?,
         result: MethodChannel.Result,
     ) {
         dispatchRendererCommand(result) {
-            it.cameraGesture(orbitDx, orbitDy, panDx, panDy, zoomFactor)
+            it.cameraGesture(orbitDx, orbitDy, panDx, panDy, zoomFactor, focalX, focalY)
         }
     }
 

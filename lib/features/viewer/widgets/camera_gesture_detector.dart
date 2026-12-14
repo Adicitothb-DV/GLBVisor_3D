@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/theme/app_colors.dart';
 import '../viewer_controller.dart';
 
 /// Converts pointer gestures to physical-pixel camera commands, batched by frame.
@@ -22,8 +24,14 @@ class CameraGestureDetector extends StatefulWidget {
   State<CameraGestureDetector> createState() => _CameraGestureDetectorState();
 }
 
-class _CameraGestureDetectorState extends State<CameraGestureDetector> {
+class _CameraGestureDetectorState extends State<CameraGestureDetector>
+    with SingleTickerProviderStateMixin {
+  static const Duration _focalPointerFadeDuration = Duration(milliseconds: 150);
+
   final Map<int, Offset> _pointers = <int, Offset>{};
+  final ValueNotifier<Offset?> _focalPointerPosition = ValueNotifier<Offset?>(
+    null,
+  );
   Offset _orbitDelta = Offset.zero;
   Offset _panDelta = Offset.zero;
   double _zoomFactor = 1;
@@ -38,6 +46,16 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
   bool _hadMultiplePointers = false;
   bool _tapEligible = false;
   VoidCallback? _pendingEndAction;
+  late final AnimationController _focalPointerFade;
+
+  @override
+  void initState() {
+    super.initState();
+    _focalPointerFade = AnimationController(
+      vsync: this,
+      duration: _focalPointerFadeDuration,
+    )..addStatusListener(_onFocalPointerFadeStatus);
+  }
 
   @override
   void dispose() {
@@ -45,25 +63,52 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
     if (callbackId != null) {
       SchedulerBinding.instance.cancelFrameCallbackWithId(callbackId);
     }
+    _focalPointerFade.dispose();
+    _focalPointerPosition.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color accent = (isDark ? AppColors.dark : AppColors.light).accent;
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: _onPointerDown,
       onPointerMove: _onPointerMove,
       onPointerUp: _onPointerUp,
       onPointerCancel: _onPointerCancel,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onDoubleTap: () {
-          if (!_blockedBySystemInset) {
-            unawaited(widget.controller.resetCamera(animated: true));
-          }
-        },
-        child: widget.child,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onDoubleTap: () {
+              if (!_blockedBySystemInset) {
+                unawaited(widget.controller.resetCamera(animated: true));
+              }
+            },
+            child: widget.child,
+          ),
+          ListenableBuilder(
+            listenable: _focalPointerPosition,
+            builder: (BuildContext context, Widget? _) {
+              final Offset? position = _focalPointerPosition.value;
+              if (position == null) return const SizedBox.expand();
+              return IgnorePointer(
+                child: CustomPaint(
+                  key: const ValueKey<String>('camera-focal-pointer'),
+                  painter: _FocalPointerPainter(
+                    position: _focalPointerPosition,
+                    fade: _focalPointerFade,
+                    color: accent,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }
@@ -71,7 +116,8 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
   void _onPointerDown(PointerDownEvent event) {
     if (_pointers.isEmpty) {
       final EdgeInsets insets = MediaQuery.systemGestureInsetsOf(context);
-      _blockedBySystemInset = event.position.dx < insets.left ||
+      _blockedBySystemInset =
+          event.position.dx < insets.left ||
           event.position.dx > MediaQuery.sizeOf(context).width - insets.right ||
           event.position.dy < insets.top ||
           event.position.dy > MediaQuery.sizeOf(context).height - insets.bottom;
@@ -81,6 +127,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
       _tapEligible = true;
       _tapStart = event.position;
       _primaryPointer = event.pointer;
+      _hideFocalPointerImmediately();
       _velocityTracker = VelocityTracker.withKind(event.kind)
         ..addPosition(event.timeStamp, event.position);
       _resetPendingDeltas();
@@ -91,7 +138,8 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
       _hadMultiplePointers = true;
       _tapEligible = false;
     }
-    _pointers[event.pointer] = event.position;
+    _pointers[event.pointer] = event.localPosition;
+    _updateFocalPointer();
   }
 
   void _onPointerMove(PointerMoveEvent event) {
@@ -101,21 +149,19 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
       _tapEligible = false;
     }
     if (_blockedBySystemInset || _cancelled) {
-      _pointers[event.pointer] = event.position;
+      _pointers[event.pointer] = event.localPosition;
+      _updateFocalPointer();
       return;
     }
 
     final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
     if (_pointers.length == 1) {
-      _orbitDelta += (event.position - previous) * pixelRatio;
+      _orbitDelta += (event.localPosition - previous) * pixelRatio;
     } else {
       final List<Offset> before = _pointers.values.toList(growable: false);
-      final List<Offset> after = before
-          .map(
-            (Offset position) =>
-                position == previous ? event.position : position,
-          )
-          .toList(growable: false);
+      final Map<int, Offset> afterPointers = Map<int, Offset>.of(_pointers)
+        ..[event.pointer] = event.localPosition;
+      final List<Offset> after = afterPointers.values.toList(growable: false);
       _panDelta += (_centroid(after) - _centroid(before)) * pixelRatio;
       final double oldSpan = _span(before);
       final double newSpan = _span(after);
@@ -128,7 +174,8 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
     if (event.pointer == _primaryPointer) {
       _velocityTracker?.addPosition(event.timeStamp, event.position);
     }
-    _pointers[event.pointer] = event.position;
+    _pointers[event.pointer] = event.localPosition;
+    _updateFocalPointer();
     _scheduleFlush();
   }
 
@@ -143,6 +190,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
   void _finishPointer(int pointer, {required bool cancelled}) {
     _pointers.remove(pointer);
     _cancelled = _cancelled || cancelled;
+    _updateFocalPointer();
     if (_pointers.isNotEmpty) return;
 
     if (_blockedBySystemInset) {
@@ -174,8 +222,12 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
       final Offset orbit = _orbitDelta;
       final Offset pan = _panDelta;
       final double zoom = _zoomFactor;
+      final Offset? focal = _pointers.length >= 2 && !_cancelled
+          ? _centroid(_pointers.values.toList(growable: false))
+          : _focalPointerPosition.value;
       _resetPendingDeltas();
       if (orbit != Offset.zero || pan != Offset.zero || zoom != 1) {
+        final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
         unawaited(
           widget.controller.cameraGesture(
             orbitDx: orbit.dx,
@@ -183,6 +235,8 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
             panDx: pan.dx,
             panDy: pan.dy,
             zoomFactor: zoom,
+            focalX: focal == null ? null : focal.dx * pixelRatio,
+            focalY: focal == null ? null : focal.dy * pixelRatio,
           ),
         );
       }
@@ -196,7 +250,9 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
     if (_gestureEnded) return;
     _gestureEnded = true;
     _finishAfterPendingGesture(() {
-      unawaited(widget.controller.cameraFling(vx: velocity.dx, vy: velocity.dy));
+      unawaited(
+        widget.controller.cameraFling(vx: velocity.dx, vy: velocity.dy),
+      );
       _clearGesture();
     });
   }
@@ -238,6 +294,31 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
     _resetPendingDeltas();
   }
 
+  void _updateFocalPointer() {
+    if (_pointers.length >= 2 && !_cancelled && !_blockedBySystemInset) {
+      _focalPointerPosition.value = _centroid(
+        _pointers.values.toList(growable: false),
+      );
+      _focalPointerFade.forward();
+    } else {
+      _focalPointerFade.reverse();
+    }
+  }
+
+  void _hideFocalPointerImmediately() {
+    _focalPointerFade
+      ..stop()
+      ..value = 0;
+    _focalPointerPosition.value = null;
+  }
+
+  void _onFocalPointerFadeStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed &&
+        (_pointers.length < 2 || _cancelled)) {
+      _focalPointerPosition.value = null;
+    }
+  }
+
   static Offset _centroid(List<Offset> points) {
     final Offset total = points.fold<Offset>(
       Offset.zero,
@@ -254,4 +335,44 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector> {
     );
     return math.sqrt(squared / points.length.toDouble());
   }
+}
+
+class _FocalPointerPainter extends CustomPainter {
+  _FocalPointerPainter({
+    required this.position,
+    required this.fade,
+    required this.color,
+  }) : super(repaint: Listenable.merge(<Listenable>[position, fade]));
+
+  final ValueListenable<Offset?> position;
+  final Animation<double> fade;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset? center = position.value;
+    final double opacity = fade.value;
+    if (center == null || opacity <= 0) return;
+
+    canvas
+      ..drawCircle(
+        center,
+        11,
+        Paint()
+          ..color = color.withValues(alpha: 0.62 * opacity)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      )
+      ..drawCircle(
+        center,
+        2,
+        Paint()..color = color.withValues(alpha: 0.82 * opacity),
+      );
+  }
+
+  @override
+  bool shouldRepaint(_FocalPointerPainter oldDelegate) =>
+      oldDelegate.position != position ||
+      oldDelegate.fade != fade ||
+      oldDelegate.color != color;
 }

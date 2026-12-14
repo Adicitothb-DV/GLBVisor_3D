@@ -1,6 +1,6 @@
-import 'package:flutter_test/flutter_test.dart';
 import 'dart:async';
 
+import 'package:flutter_test/flutter_test.dart';
 import 'package:glbvisor/features/viewer/data/filament_channel.dart';
 import 'package:glbvisor/features/viewer/data/viewer_source.dart';
 import 'package:glbvisor/features/viewer/viewer_controller.dart';
@@ -16,6 +16,8 @@ class _FakeChannel extends FilamentChannel {
   int? lastCreateClearColor;
   bool? lastAutoRotate;
   final List<String> cameraCalls = <String>[];
+  double? lastFocalX;
+  double? lastFocalY;
   String? lastBackgroundMode;
 
   /// Si no es null, loadModelUri espera este Future antes de responder.
@@ -81,10 +83,12 @@ class _FakeChannel extends FilamentChannel {
     required double panDx,
     required double panDy,
     required double zoomFactor,
+    double? focalX,
+    double? focalY,
   }) async {
-    cameraCalls.add(
-      'gesture:$orbitDx,$orbitDy,$panDx,$panDy,$zoomFactor',
-    );
+    lastFocalX = focalX;
+    lastFocalY = focalY;
+    cameraCalls.add('gesture:$orbitDx,$orbitDy,$panDx,$panDy,$zoomFactor');
   }
 
   @override
@@ -285,6 +289,29 @@ void main() {
 
     expect(controller.isModelReady, isTrue);
     expect(channel.calls, contains('loadModelUri:content://doc/1'));
+  });
+
+  test('el controlador reenvia el foco fisico del gesto al canal', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+    await controller.initialize(
+      widthPx: 800,
+      heightPx: 600,
+      clearColor: const Color(bigArgb),
+    );
+
+    await controller.cameraGesture(
+      orbitDx: 0,
+      orbitDy: 0,
+      panDx: 0,
+      panDy: 0,
+      zoomFactor: 1.2,
+      focalX: 314,
+      focalY: 207,
+    );
+
+    expect(channel.lastFocalX, 314);
+    expect(channel.lastFocalY, 207);
   });
 
   test('una carga vieja no pisa el resultado de la nueva', () async {

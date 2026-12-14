@@ -24,14 +24,19 @@ class _CameraChannel extends FilamentChannel {
     required double panDx,
     required double panDy,
     required double zoomFactor,
+    double? focalX,
+    double? focalY,
   }) async {
-    gestures.add(<String, double>{
+    final Map<String, double> gesture = <String, double>{
       'orbitDx': orbitDx,
       'orbitDy': orbitDy,
       'panDx': panDx,
       'panDy': panDy,
       'zoomFactor': zoomFactor,
-    });
+    };
+    if (focalX != null) gesture['focalX'] = focalX;
+    if (focalY != null) gesture['focalY'] = focalY;
+    gestures.add(gesture);
   }
 
   @override
@@ -102,6 +107,10 @@ void main() {
     final TestGesture gesture = await tester.startGesture(
       const Offset(100, 160),
     );
+    expect(
+      find.byKey(const ValueKey<String>('camera-focal-pointer')),
+      findsNothing,
+    );
     expect(channel.commands, contains('down'));
     await gesture.moveBy(const Offset(10, 4));
     await gesture.moveBy(const Offset(20, 6));
@@ -119,7 +128,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   });
 
-  testWidgets('dos dedos agrupan pellizco y movimiento focal como pan', (
+  testWidgets('abrir dos dedos envia zoom y el foco sigue su centro', (
     WidgetTester tester,
   ) async {
     addTearDown(tester.view.reset);
@@ -136,6 +145,10 @@ void main() {
       pointer: 2,
     );
     await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('camera-focal-pointer')),
+      findsOneWidget,
+    );
     await first.moveBy(const Offset(-10, 3));
     await second.moveBy(const Offset(20, 3));
     await tester.pump();
@@ -145,10 +158,53 @@ void main() {
     expect(channel.gestures.single['panDx'], greaterThan(0));
     expect(channel.gestures.single['panDy'], greaterThan(0));
     expect(channel.gestures.single['zoomFactor'], greaterThan(1));
+    expect(channel.gestures.single['focalX'], 210);
+    expect(channel.gestures.single['focalY'], 366);
 
     await second.up();
     await first.up();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(
+      find.byKey(const ValueKey<String>('camera-focal-pointer')),
+      findsNothing,
+    );
+    expect(channel.commands, isNot(contains('fling')));
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets('el puntero focal se desvanece al cancelar dos dedos', (
+    WidgetTester tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    final _CameraChannel channel = _CameraChannel();
+    final ViewerController controller = await _pumpGestureArea(tester, channel);
+    addTearDown(controller.dispose);
+
+    final TestGesture first = await tester.startGesture(
+      const Offset(70, 180),
+      pointer: 1,
+    );
+    final TestGesture second = await tester.startGesture(
+      const Offset(130, 180),
+      pointer: 2,
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('camera-focal-pointer')),
+      findsOneWidget,
+    );
+
+    await second.cancel();
+    await first.cancel();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+
+    expect(
+      find.byKey(const ValueKey<String>('camera-focal-pointer')),
+      findsNothing,
+    );
+    expect(channel.commands, contains('up'));
     expect(channel.commands, isNot(contains('fling')));
     await tester.pump(const Duration(milliseconds: 400));
   });
@@ -212,9 +268,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey<String>('overlay-button')));
     await tester.pump();
-    final TestGesture edge = await tester.startGesture(
-      const Offset(10, 160),
-    );
+    final TestGesture edge = await tester.startGesture(const Offset(10, 160));
     await edge.moveBy(const Offset(40, 0));
     await tester.pump();
     await edge.up();

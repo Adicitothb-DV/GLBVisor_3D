@@ -25,7 +25,7 @@ internal class CameraController(
     )
 
     companion object {
-        const val ORBIT_DEGREES_PER_PIXEL = 0.35f
+        const val ORBIT_DEGREES_PER_PIXEL = 0.28f
         const val MIN_DISTANCE_FACTOR = 0.25f
         const val MAX_DISTANCE_FACTOR = 4f
         const val MAX_TARGET_RADIUS_FACTOR = 1.5f
@@ -97,11 +97,56 @@ internal class CameraController(
         )
     }
 
-    /** factor > 1 zooms out; factor < 1 zooms in. */
-    fun onZoom(factor: Float) {
+    /**
+     * A zoom factor above 1 zooms in (distance /= factor); below 1 zooms out.
+     * If supplied, focal coordinates are physical pixels relative to the viewport.
+     */
+    fun onZoom(
+        factor: Float,
+        focalX: Float? = null,
+        focalY: Float? = null,
+        viewportWidth: Int = 1,
+        viewportHeight: Int = 1,
+    ) {
         if (!factor.isFinite() || factor <= 0f) return
         cancelMotion()
-        pose = pose.copy(distance = clampDistance(pose.distance * factor))
+        val oldDistance = pose.distance
+        val newDistance = clampDistance(oldDistance / factor)
+        val focusX = focalX
+        val focusY = focalY
+        if (focusX == null || focusY == null) {
+            pose = pose.copy(distance = newDistance)
+            return
+        }
+
+        val width = viewportWidth.coerceAtLeast(1)
+        val height = viewportHeight.coerceAtLeast(1)
+        val ndcX = 2.0 * focusX.toDouble() / width - 1.0
+        val ndcY = 1.0 - 2.0 * focusY.toDouble() / height
+        val distanceDelta = (oldDistance - newDistance).toDouble()
+        val halfFovTangent = tan(Math.toRadians(fovDegrees) / 2.0)
+        val horizontalOffset =
+            ndcX * distanceDelta * halfFovTangent * width.toDouble() / height
+        val verticalOffset = ndcY * distanceDelta * halfFovTangent
+        val yaw = radians(pose.yawDegrees)
+        val pitch = radians(pose.pitchDegrees)
+        val rightX = cos(yaw)
+        val rightZ = -sin(yaw)
+        val upX = -sin(yaw) * sin(pitch)
+        val upY = cos(pitch)
+        val upZ = -cos(yaw) * sin(pitch)
+        pose = clampPose(
+            pose.copy(
+                targetX = (
+                    pose.targetX + horizontalOffset * rightX + verticalOffset * upX
+                ).toFloat(),
+                targetY = (pose.targetY + verticalOffset * upY).toFloat(),
+                targetZ = (
+                    pose.targetZ + horizontalOffset * rightZ + verticalOffset * upZ
+                ).toFloat(),
+                distance = newDistance,
+            ),
+        )
     }
 
     /** Input velocities are in physical pixels per second. */

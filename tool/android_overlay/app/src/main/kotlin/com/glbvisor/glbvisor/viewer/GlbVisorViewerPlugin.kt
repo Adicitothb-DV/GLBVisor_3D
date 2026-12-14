@@ -491,8 +491,44 @@ class GlbVisorViewerPlugin :
         val panDx = cameraNumber(call, result, "panDx", -16_384.0, 16_384.0) ?: return
         val panDy = cameraNumber(call, result, "panDy", -16_384.0, 16_384.0) ?: return
         val zoomFactor = cameraNumber(call, result, "zoomFactor", 0.01, 100.0) ?: return
+        val focalXValue = call.argument<Any?>("focalX")
+        val focalX = if (focalXValue == null) {
+            null
+        } else {
+            ChannelArgs.decimal(focalXValue, -16_384.0, 16_384.0)
+                ?: return invalid(
+                    result,
+                    "focalX",
+                    "un Number finito entre -16384.0 y 16384.0",
+                    focalXValue,
+                )
+        }
+        val focalYValue = call.argument<Any?>("focalY")
+        val focalY = if (focalYValue == null) {
+            null
+        } else {
+            ChannelArgs.decimal(focalYValue, -16_384.0, 16_384.0)
+                ?: return invalid(
+                    result,
+                    "focalY",
+                    "un Number finito entre -16384.0 y 16384.0",
+                    focalYValue,
+                )
+        }
+        if ((focalX == null) != (focalY == null)) {
+            return invalid(result, "focalX/focalY", "ambas coordenadas o ninguna", null)
+        }
         val active = session ?: return notReady(result)
-        active.cameraGesture(orbitDx, orbitDy, panDx, panDy, zoomFactor, result)
+        active.cameraGesture(
+            orbitDx,
+            orbitDy,
+            panDx,
+            panDy,
+            zoomFactor,
+            focalX,
+            focalY,
+            result,
+        )
     }
 
     private fun cameraFling(call: MethodCall, result: MethodChannel.Result) {

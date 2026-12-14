@@ -125,6 +125,7 @@ internal class FilamentRenderer(
     private var frameScheduled = false
     private var dirty = true
     private var autoRotate = false
+    private var autoRotateWasRunning = false
     private var lastFrameNanos = 0L
     private var autoRotatePausedUntilNanos = 0L
     private var cameraGestureActive = false
@@ -242,6 +243,7 @@ internal class FilamentRenderer(
     fun setAutoRotate(enabled: Boolean) {
         if (autoRotate == enabled) return
         autoRotate = enabled
+        autoRotateWasRunning = false
         lastFrameNanos = 0L
         requestRender()
     }
@@ -268,12 +270,16 @@ internal class FilamentRenderer(
         panDx: Float,
         panDy: Float,
         zoomFactor: Float,
+        focalX: Float?,
+        focalY: Float?,
     ) {
         recordCameraInput()
         pauseAutoRotate()
         if (orbitDx != 0f || orbitDy != 0f) cameraController.onOrbit(orbitDx, orbitDy)
         if (panDx != 0f || panDy != 0f) cameraController.onPan(panDx, panDy)
-        if (zoomFactor != 1f) cameraController.onZoom(zoomFactor)
+        if (zoomFactor != 1f) {
+            cameraController.onZoom(zoomFactor, focalX, focalY, width, height)
+        }
         applyCameraPose()
         requestRender()
     }
@@ -451,14 +457,20 @@ internal class FilamentRenderer(
         lastFrameNanos = frameTimeNanos
         val rotateNow = autoRotate && !cameraGestureActive &&
             !cameraController.isAnimating && frameTimeNanos >= autoRotatePausedUntilNanos
-        if (rotateNow && deltaNanos > 0L) {
+        val rotationDeltaNanos = if (rotateNow && autoRotateWasRunning) deltaNanos else 0L
+        autoRotateWasRunning = rotateNow
+        if (rotationDeltaNanos > 0L) {
             cameraController.rotateBy(
-                AUTO_ROTATE_DEGREES_PER_SECOND * deltaNanos / 1_000_000_000f,
+                AUTO_ROTATE_DEGREES_PER_SECOND *
+                    rotationDeltaNanos / 1_000_000_000f,
             )
         }
         val cameraWasAnimating = cameraController.isAnimating
         val cameraAnimating = cameraController.update(deltaNanos)
-        val cameraChanged = rotateNow || cameraWasAnimating
+        if (cameraWasAnimating || cameraAnimating) {
+            pauseAutoRotate(frameTimeNanos)
+        }
+        val cameraChanged = rotationDeltaNanos > 0L || cameraWasAnimating
         if (cameraChanged) applyCameraPose()
 
         val sc = swapChain
@@ -759,8 +771,8 @@ internal class FilamentRenderer(
         requestRender()
     }
 
-    private fun pauseAutoRotate() {
-        autoRotatePausedUntilNanos = System.nanoTime() + AUTO_ROTATE_RESUME_DELAY_NANOS
+    private fun pauseAutoRotate(nowNanos: Long = System.nanoTime()) {
+        autoRotatePausedUntilNanos = nowNanos + AUTO_ROTATE_RESUME_DELAY_NANOS
     }
 
     private fun recordCameraInput() {

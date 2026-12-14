@@ -110,7 +110,8 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
-  Future<void> loadModel(String assetPath) => loadSource(AssetSource(assetPath));
+  Future<void> loadModel(String assetPath) =>
+      loadSource(AssetSource(assetPath));
 
   ///
   /// Carga un modelo desde cualquier origen. Se permite mientras otra carga
@@ -249,17 +250,19 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
-  Future<void> cameraTouchDown() =>
-      _cameraAction(_channel.cameraTouchDown);
+  Future<void> cameraTouchDown() => _cameraAction(_channel.cameraTouchDown);
 
   Future<void> cameraTouchUp() => _cameraAction(_channel.cameraTouchUp);
 
+  /// `zoomFactor > 1` zooms in; native camera distance is divided by it.
   Future<void> cameraGesture({
     required double orbitDx,
     required double orbitDy,
     required double panDx,
     required double panDy,
     required double zoomFactor,
+    double? focalX,
+    double? focalY,
   }) {
     return _cameraAction(
       () => _channel.cameraGesture(
@@ -268,6 +271,8 @@ class ViewerController extends ChangeNotifier {
         panDx: panDx,
         panDy: panDy,
         zoomFactor: zoomFactor,
+        focalX: focalX,
+        focalY: focalY,
       ),
     );
   }
