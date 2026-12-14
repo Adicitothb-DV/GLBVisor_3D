@@ -16,6 +16,8 @@ class FilamentView extends StatefulWidget {
     this.onCreated,
     this.onTap,
     this.onGestureStart,
+    this.onCameraMoved,
+    this.onCameraReset,
     this.borderRadius = AppRadius.md,
     this.msaaEnabled = true,
   });
@@ -27,6 +29,8 @@ class FilamentView extends StatefulWidget {
 
   final VoidCallback? onTap;
   final VoidCallback? onGestureStart;
+  final VoidCallback? onCameraMoved;
+  final VoidCallback? onCameraReset;
 
   final double borderRadius;
 
@@ -106,6 +110,8 @@ class _FilamentViewState extends State<FilamentView> {
                     controller: widget.controller,
                     onTap: widget.onTap,
                     onGestureStart: widget.onGestureStart,
+                    onCameraMoved: widget.onCameraMoved,
+                    onCameraReset: widget.onCameraReset,
                     child: Texture(
                       textureId: textureId,
                       filterQuality: FilterQuality.low,

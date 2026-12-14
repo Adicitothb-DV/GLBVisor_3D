@@ -17,12 +17,16 @@ class CameraGestureDetector extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onGestureStart,
+    this.onCameraMoved,
+    this.onCameraReset,
   });
 
   final ViewerController controller;
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onGestureStart;
+  final VoidCallback? onCameraMoved;
+  final VoidCallback? onCameraReset;
 
   @override
   State<CameraGestureDetector> createState() => _CameraGestureDetectorState();
@@ -90,6 +94,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
             onTap: widget.onTap,
             onDoubleTap: () {
               if (!_blockedBySystemInset) {
+                widget.onCameraReset?.call();
                 unawaited(widget.controller.resetCamera(animated: true));
               }
             },
@@ -233,6 +238,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
           : _focalPointerPosition.value;
       _resetPendingDeltas();
       if (orbit != Offset.zero || pan != Offset.zero || zoom != 1) {
+        widget.onCameraMoved?.call();
         final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
         unawaited(
           widget.controller.cameraGesture(

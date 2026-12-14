@@ -213,6 +213,8 @@ class GlbVisorViewerPlugin :
             "cameraTouchDown" -> cameraTouchDown(result)
             "cameraTouchUp" -> cameraTouchUp(result)
             "resetCamera" -> resetCamera(call, result)
+            "setBoundsVisible" -> setBoundsVisible(call, result)
+            "setViewPreset" -> setViewPreset(call, result)
             "setTextureSource" -> setTextureSource(call, result)
             "measurePixels" -> measurePixels(result)
             "probeToggle" -> probeToggle(call, result)
@@ -554,6 +556,34 @@ class GlbVisorViewerPlugin :
             ?: return invalid(result, "animated", "true o false", animatedValue)
         val active = session ?: return notReady(result)
         active.resetCamera(animated, result)
+    }
+
+    private fun setBoundsVisible(call: MethodCall, result: MethodChannel.Result) {
+        val visibleValue = call.argument<Any?>("visible")
+        val visible = ChannelArgs.flag(visibleValue)
+            ?: return invalid(result, "visible", "true o false", visibleValue)
+        val active = session ?: return notReady(result)
+        active.setBoundsVisible(visible, result)
+    }
+
+    private fun setViewPreset(call: MethodCall, result: MethodChannel.Result) {
+        val presetValue = call.argument<Any?>("preset")
+        val presetId = ChannelArgs.text(presetValue)
+            ?: return invalid(
+                result,
+                "preset",
+                "front, right, back, left, above, below o isometric",
+                presetValue,
+            )
+        val preset = CameraViewPreset.fromChannelId(presetId)
+            ?: return invalid(
+                result,
+                "preset",
+                "front, right, back, left, above, below o isometric",
+                presetValue,
+            )
+        val active = session ?: return notReady(result)
+        active.setViewPreset(preset, result)
     }
 
     private fun cameraNumber(

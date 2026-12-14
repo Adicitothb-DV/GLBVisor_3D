@@ -60,6 +60,11 @@ class ViewerDiagnostics {
     this.boxBefore,
     this.boxAfter,
     this.transformApplied = false,
+    this.boundsVisible = false,
+    this.boundsError,
+    this.dimensionX,
+    this.dimensionY,
+    this.dimensionZ,
     this.loadProgress = 0,
     this.camera = '—',
     this.cameraDistance = 0,
@@ -117,6 +122,11 @@ class ViewerDiagnostics {
       boxBefore: _nullableText(map['boxBefore']),
       boxAfter: _nullableText(map['boxAfter']),
       transformApplied: _bool(map['transformApplied']),
+      boundsVisible: _bool(map['boundsVisible']),
+      boundsError: _nullableText(map['boundsError']),
+      dimensionX: _nullableDouble(map['dimensionX']),
+      dimensionY: _nullableDouble(map['dimensionY']),
+      dimensionZ: _nullableDouble(map['dimensionZ']),
       loadProgress: _double(map['loadProgress']),
       camera: _text(map['camera'], '—'),
       cameraDistance: _double(map['cameraDistance']),
@@ -192,6 +202,11 @@ class ViewerDiagnostics {
   final String? boxBefore;
   final String? boxAfter;
   final bool transformApplied;
+  final bool boundsVisible;
+  final String? boundsError;
+  final double? dimensionX;
+  final double? dimensionY;
+  final double? dimensionZ;
   final double loadProgress;
 
   /// Camara: ojo, objetivo, distancia, planos y campo de vision.
@@ -242,6 +257,8 @@ class ViewerDiagnostics {
       value is num ? value.toInt() : fallback;
 
   static double _double(Object? value) => value is num ? value.toDouble() : 0;
+  static double? _nullableDouble(Object? value) =>
+      value is num ? value.toDouble() : null;
 
   static String _text(Object? value, String fallback) {
     final String? text = _nullableText(value);
@@ -373,6 +390,20 @@ class FilamentChannel {
     return _invoke<void>('resetCamera', <String, Object?>{
       'animated': animated,
     });
+  }
+
+  Future<void> setBoundsVisible(bool visible) {
+    return _invoke<void>(
+      'setBoundsVisible',
+      <String, Object?>{'visible': visible},
+    );
+  }
+
+  Future<void> setViewPreset(String preset) {
+    return _invoke<void>(
+      'setViewPreset',
+      <String, Object?>{'preset': preset},
+    );
   }
 
   /// Cambia el origen de la superficie nativa y devuelve el nuevo textureId.

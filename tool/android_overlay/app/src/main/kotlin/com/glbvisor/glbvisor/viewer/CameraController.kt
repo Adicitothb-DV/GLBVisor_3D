@@ -186,6 +186,16 @@ internal class CameraController(
         animationElapsedNanos = 0L
     }
 
+    fun animateTo(preset: CameraViewPreset, durationNanos: Long) {
+        animateTo(
+            pose.copy(
+                yawDegrees = preset.yawDegrees,
+                pitchDegrees = preset.pitchDegrees,
+            ),
+            durationNanos,
+        )
+    }
+
     fun reset(animated: Boolean, durationNanos: Long = 320_000_000L) {
         val initial = defaultPose()
         if (animated) animateTo(initial, durationNanos) else animateTo(initial, 0L)

@@ -22,6 +22,7 @@ internal data class ModelStats(
     val sceneEntities: Int = 0,
     val boxBefore: String? = null,
     val boxAfter: String? = null,
+    val bounds: AxisAlignedBounds? = null,
     val transformApplied: Boolean = false,
     val loadProgress: Float = 0f,
     /** Datos por renderable: capa, culling, primitivas y material. */
@@ -51,6 +52,9 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
 
     val modelStats: ModelStats
         get() = stats
+
+    val rootEntity: Int?
+        get() = asset?.root
 
     /**
      * Crea el asset y arranca la carga asincrona de buffers y texturas.
@@ -220,14 +224,16 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
      * Asi la camara y el near/far sirven para modelos diminutos o enormes.
      */
     private fun normalize(current: FilamentAsset) {
-        val box = current.boundingBox
-        val min = box.getMin(FloatArray(3))
-        val max = box.getMax(FloatArray(3))
-        stats = stats.copy(boxBefore = "min ${formatVec(min)} max ${formatVec(max)}")
-        if (box.isEmpty) return
+        val bounds = calculateBounds(current) ?: return
+        val min = floatArrayOf(bounds.min.x, bounds.min.y, bounds.min.z)
+        val max = floatArrayOf(bounds.max.x, bounds.max.y, bounds.max.z)
+        stats = stats.copy(
+            bounds = bounds,
+            boxBefore = "min ${formatVec(min)} max ${formatVec(max)}",
+        )
 
-        val center = box.center
-        val half = box.halfExtent
+        val center = floatArrayOf(bounds.center.x, bounds.center.y, bounds.center.z)
+        val half = bounds.halfExtent
         val matrix = ViewerFraming.modelMatrix(center, half) ?: return
         val scale = matrix[0]
         stats = stats.copy(
@@ -244,5 +250,24 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
         if (instance == 0) return
         transforms.setTransform(instance, matrix)
         stats = stats.copy(transformApplied = true)
+    }
+
+    private fun calculateBounds(current: FilamentAsset): AxisAlignedBounds? {
+        val renderables = engine.renderableManager
+        val transforms = engine.transformManager
+        val nodeBounds = current.renderableEntities.mapNotNull { entity ->
+            if (!renderables.hasComponent(entity)) return@mapNotNull null
+            val renderable = renderables.getInstance(entity)
+            val transform = transforms.getInstance(entity)
+            if (renderable == 0 || transform == 0) return@mapNotNull null
+
+            val box = renderables.getAxisAlignedBoundingBox(renderable)
+            ModelBounds.transform(
+                min = box.getMin(FloatArray(3)),
+                max = box.getMax(FloatArray(3)),
+                worldTransform = transforms.getWorldTransform(transform, FloatArray(16)),
+            )
+        }
+        return ModelBounds.union(nodeBounds)
     }
 }

@@ -449,6 +449,14 @@ internal class ViewerSession(
         dispatchRendererCommand(result) { it.resetCamera(animated) }
     }
 
+    fun setBoundsVisible(visible: Boolean, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.setBoundsVisible(visible) }
+    }
+
+    fun setViewPreset(preset: CameraViewPreset, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.setViewPreset(preset) }
+    }
+
     private fun dispatchRendererCommand(
         result: MethodChannel.Result,
         action: (FilamentRenderer) -> Unit,

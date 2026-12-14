@@ -23,6 +23,7 @@ flutter:
   assets:
     - assets/models/test.glb
     - assets/ibl/studio_ibl.ktx
+    - assets/materials/axis_bounds.filamat
 
   fonts:
     - family: Inter

@@ -3,17 +3,21 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/app_navigator.dart';
 import '../../features/home/data/recents_controller.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_button.dart';
 import '../../core/widgets/app_safe_area.dart';
 import '../../core/widgets/glass_panel.dart';
 import 'data/filament_channel.dart';
+import 'data/measurement_unit.dart';
 import 'data/viewer_error_messages.dart';
 import 'data/viewer_source.dart';
+import 'data/view_preset.dart';
 import 'viewer_controller.dart';
 import 'widgets/filament_view.dart';
 
@@ -34,6 +38,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   static const Duration _diagnosticsInterval = Duration(milliseconds: 800);
   static const Duration _controlsFadeDuration = Duration(milliseconds: 200);
   static const Duration _menuAnimationDuration = Duration(milliseconds: 220);
+  static const String _measurementUnitKey = 'glbvisor_measure_unit_v1';
 
   final ViewerController _controller = ViewerController();
   late final Widget _viewerLayer;
@@ -46,6 +51,11 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _showDiagnostics = false;
   bool _menuExpanded = false;
   bool _refreshingDiagnostics = false;
+  bool _boundsEnabled = false;
+  bool _measurementUnitTouched = false;
+  MeasurementUnit _measurementUnit = MeasurementUnit.meters;
+  ViewerViewState _viewState = const ViewerViewState();
+  String? _lastBoundsError;
   String? _activeMenuGroup;
   Timer? _diagnosticsTimer;
 
@@ -68,15 +78,18 @@ class _ViewerScreenState extends State<ViewerScreen>
       onCreated: _handleCreated,
       onTap: _toggleControlsVisibility,
       onGestureStart: _closeMenu,
+      onCameraMoved: _markViewFree,
+      onCameraReset: _markViewIsometric,
       borderRadius: 0,
     );
     registerActiveViewer(_replaceSource);
-    _controller.addListener(_maybeRecordRecent);
+    _controller.addListener(_handleControllerChanged);
+    unawaited(_restoreMeasurementUnit());
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_maybeRecordRecent);
+    _controller.removeListener(_handleControllerChanged);
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
     _menuAnimation.dispose();
@@ -100,6 +113,99 @@ class _ViewerScreenState extends State<ViewerScreen>
         persistable: source.persistable,
       ),
     );
+  }
+
+  void _handleControllerChanged() {
+    _maybeRecordRecent();
+    final String? error = _controller.diagnostics?.boundsError;
+    if (error == null) {
+      _lastBoundsError = null;
+    } else if (error != _lastBoundsError) {
+      _lastBoundsError = error;
+      _showProbeMessage('Caja: $error');
+    }
+  }
+
+  Future<void> _restoreMeasurementUnit() async {
+    try {
+      final SharedPreferences preferences =
+          await SharedPreferences.getInstance();
+      final MeasurementUnit? restored = MeasurementUnit.fromStorage(
+        preferences.getString(_measurementUnitKey),
+      );
+      if (!mounted || _measurementUnitTouched || restored == null) return;
+      setState(() => _measurementUnit = restored);
+    } on Exception catch (error) {
+      if (mounted) _showProbeMessage('No se pudo leer la unidad: $error');
+    }
+  }
+
+  void _cycleMeasurementUnit() {
+    final MeasurementUnit next = _measurementUnit.next;
+    setState(() {
+      _measurementUnitTouched = true;
+      _measurementUnit = next;
+    });
+    unawaited(_persistMeasurementUnit(next));
+  }
+
+  Future<void> _persistMeasurementUnit(MeasurementUnit unit) async {
+    try {
+      final SharedPreferences preferences =
+          await SharedPreferences.getInstance();
+      final bool saved = await preferences.setString(
+        _measurementUnitKey,
+        unit.label,
+      );
+      if (!saved && mounted) {
+        _showProbeMessage('No se pudo guardar la unidad ${unit.label}.');
+      }
+    } on Exception catch (error) {
+      if (mounted) _showProbeMessage('No se pudo guardar la unidad: $error');
+    }
+  }
+
+  void _markViewFree() {
+    if (_viewState.current == null) return;
+    setState(() => _viewState = _viewState.markFree());
+  }
+
+  void _markViewIsometric() {
+    setState(() {
+      _viewState = _viewState.select(ViewerViewPreset.isometric);
+    });
+  }
+
+  Future<void> _selectViewPreset(ViewerViewPreset preset) async {
+    final bool changed = await _controller.setViewPreset(preset.channelId);
+    if (!mounted) return;
+    if (changed) {
+      setState(() => _viewState = _viewState.select(preset));
+    } else {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar la vista.',
+      );
+    }
+  }
+
+  Future<void> _advanceView() =>
+      _selectViewPreset(_viewState.advance().lastPreset);
+
+  Future<void> _toggleBounds() async {
+    final bool next = !_boundsEnabled;
+    final bool changed = await _controller.setBoundsVisible(next);
+    if (!mounted) return;
+    if (!changed) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar la caja envolvente.',
+      );
+      return;
+    }
+    setState(() {
+      _boundsEnabled = next;
+      _lastBoundsError = null;
+    });
+    if (next) await _controller.refreshDiagnostics();
   }
 
   void _replaceSource(ViewerSource next) {
@@ -257,6 +363,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   void _resetCamera() {
+    _markViewIsometric();
     unawaited(_controller.resetCamera(animated: true));
   }
 
@@ -324,6 +431,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   List<_ViewerMenuGroup> _menuGroups({
     required bool canProbe,
     required bool canRotate,
+    required bool canMeasure,
   }) {
     final ViewerDiagnostics? data = _controller.diagnostics;
     final String backgroundMode =
@@ -349,6 +457,45 @@ class _ViewerScreenState extends State<ViewerScreen>
             isActive: _controller.autoRotate,
             onTap: () => _setAutoRotate(!_controller.autoRotate),
           ),
+        ],
+      ),
+      _ViewerMenuGroup(
+        id: 'measure',
+        label: 'Medir',
+        icon: Icons.straighten_rounded,
+        actions: <_ViewerMenuAction>[
+          _ViewerMenuAction(
+            id: 'bounds',
+            label: 'Caja',
+            icon: Icons.crop_free_rounded,
+            enabled: canMeasure,
+            isActive: _boundsEnabled,
+            onTap: _toggleBounds,
+          ),
+        ],
+      ),
+      _ViewerMenuGroup(
+        id: 'view',
+        label: 'Vista',
+        icon: Icons.view_in_ar_outlined,
+        actions: <_ViewerMenuAction>[
+          for (final ViewerViewPreset preset in ViewerViewPreset.values)
+            _ViewerMenuAction(
+              id: 'view-${preset.channelId}',
+              label: preset.label,
+              icon: switch (preset) {
+                ViewerViewPreset.front => Icons.arrow_upward_rounded,
+                ViewerViewPreset.right => Icons.arrow_forward_rounded,
+                ViewerViewPreset.back => Icons.arrow_downward_rounded,
+                ViewerViewPreset.left => Icons.arrow_back_rounded,
+                ViewerViewPreset.above => Icons.keyboard_arrow_up_rounded,
+                ViewerViewPreset.below => Icons.keyboard_arrow_down_rounded,
+                ViewerViewPreset.isometric => Icons.view_in_ar_outlined,
+              },
+              enabled: canRotate,
+              isActive: _viewState.current == preset,
+              onTap: () => _selectViewPreset(preset),
+            ),
         ],
       ),
       _ViewerMenuGroup(
@@ -460,6 +607,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                   final List<_ViewerMenuGroup> groups = _menuGroups(
                     canProbe: canProbe,
                     canRotate: canRotate,
+                    canMeasure: canRotate,
                   );
 
                   return Stack(
@@ -668,6 +816,32 @@ class _ViewerScreenState extends State<ViewerScreen>
                                               ],
                                             ),
                                           ),
+                                          if (_boundsEnabled && canRotate)
+                                            Positioned(
+                                              left: AppSpacing.sm,
+                                              right: AppSpacing.sm,
+                                              bottom: AppSpacing.sm,
+                                              child: _MeasurementPanel(
+                                                diagnostics:
+                                                    _controller.diagnostics,
+                                                unit: _measurementUnit,
+                                                onCycleUnit:
+                                                    _cycleMeasurementUnit,
+                                              ),
+                                            ),
+                                          if (canProbe)
+                                            Positioned(
+                                              right: AppSpacing.sm,
+                                              bottom:
+                                                  _boundsEnabled && canRotate
+                                                      ? AppSpacing.sm * 2 + 48
+                                                      : AppSpacing.sm,
+                                              child: _ViewCycleButton(
+                                                label: _viewState.label,
+                                                enabled: canRotate,
+                                                onPressed: _advanceView,
+                                              ),
+                                            ),
                                           Positioned.fill(
                                             child: _SpeedDial(
                                               groups: groups,
@@ -854,6 +1028,142 @@ class _CircleControl extends StatelessWidget {
   }
 }
 
+class _MeasurementPanel extends StatelessWidget {
+  const _MeasurementPanel({
+    required this.diagnostics,
+    required this.unit,
+    required this.onCycleUnit,
+  });
+
+  static const Color _xColor = Color(0xFFFF7777);
+  static const Color _yColor = Color(0xFF66D18A);
+  static const Color _zColor = Color(0xFF78B7FF);
+
+  final ViewerDiagnostics? diagnostics;
+  final MeasurementUnit unit;
+  final VoidCallback onCycleUnit;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = Theme.of(context).brightness == Brightness.dark
+        ? AppColors.dark
+        : AppColors.light;
+    final TextStyle measurementStyle = AppType.numeric.copyWith(
+      color: palette.textPrimary,
+    );
+    return Semantics(
+      label: 'Dimensiones del modelo en ${unit.label}',
+      child: GlassPanel(
+        blur: false,
+        opacity: 0.88,
+        borderRadius: AppRadius.mdAll,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.xs,
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text.rich(
+                  TextSpan(
+                    style: measurementStyle,
+                    children: <InlineSpan>[
+                      TextSpan(
+                        text: formatMeasurement(
+                          diagnostics?.dimensionX,
+                          unit,
+                        ),
+                        style: const TextStyle(color: _xColor),
+                      ),
+                      const TextSpan(text: ' × '),
+                      TextSpan(
+                        text: formatMeasurement(
+                          diagnostics?.dimensionY,
+                          unit,
+                        ),
+                        style: const TextStyle(color: _yColor),
+                      ),
+                      const TextSpan(text: ' × '),
+                      TextSpan(
+                        text: formatMeasurement(
+                          diagnostics?.dimensionZ,
+                          unit,
+                        ),
+                        style: const TextStyle(color: _zColor),
+                      ),
+                      TextSpan(text: ' ${unit.label}'),
+                    ],
+                  ),
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            ActionChip(
+              label: Text(unit.label),
+              onPressed: onCycleUnit,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              tooltip: 'Cambiar unidad',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ViewCycleButton extends StatelessWidget {
+  const _ViewCycleButton({
+    required this.label,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final String label;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final AppPalette palette = Theme.of(context).brightness == Brightness.dark
+        ? AppColors.dark
+        : AppColors.light;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: 'Vista actual: $label',
+      onTap: enabled ? onPressed : null,
+      child: ExcludeSemantics(
+        child: GlassPanel(
+          blur: false,
+          opacity: 0.84,
+          borderRadius: AppRadius.pill,
+          padding: EdgeInsets.zero,
+          child: TextButton.icon(
+            onPressed: enabled ? onPressed : null,
+            icon: const Icon(Icons.view_in_ar_outlined, size: 18),
+            label: Text(label),
+            style: TextButton.styleFrom(
+              foregroundColor: palette.textPrimary,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm,
+              ),
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ViewerMenuAction {
   const _ViewerMenuAction({
     required this.id,
@@ -923,8 +1233,8 @@ class _SpeedDial extends StatelessWidget {
           if (activeGroup == groups[index].id)
             _buildActions(groups[index], index),
         Positioned(
-          left: 0,
-          bottom: AppSpacing.sm,
+          left: AppSpacing.sm,
+          bottom: AppSpacing.lg,
           child: _CircleControl(
             tooltip: expanded ? 'Cerrar herramientas' : 'Herramientas',
             icon: expanded ? Icons.close_rounded : Icons.add_rounded,
@@ -948,8 +1258,8 @@ class _SpeedDial extends StatelessWidget {
       curve: Curves.easeOutCubic,
     );
     return Positioned(
-      left: 0,
-      bottom: AppSpacing.sm + 56 + index * 56,
+      left: AppSpacing.sm,
+      bottom: AppSpacing.lg + 56 + index * 56,
       child: AnimatedBuilder(
         key: ValueKey<String>(group.id),
         animation: menuAnimation,
@@ -992,7 +1302,7 @@ class _SpeedDial extends StatelessWidget {
     final int rows = (group.actions.length / 3).ceil();
     final double gridHeight = rows * 48 + (rows - 1) * AppSpacing.sm;
     final double groupCenter =
-        AppSpacing.sm + 56 + groupIndex * 56 + 24;
+        AppSpacing.lg + 56 + groupIndex * 56 + 24;
     final double bottom = (groupCenter - gridHeight / 2)
         .clamp(0, math.max(0, availableHeight - gridHeight))
         .toDouble();

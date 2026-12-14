@@ -4,6 +4,7 @@ import 'package:glbvisor/core/theme/app_theme.dart';
 import 'package:glbvisor/features/viewer/data/viewer_source.dart';
 import 'package:glbvisor/features/viewer/viewer_screen.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const MethodChannel _viewerChannel = MethodChannel('glbvisor/viewer');
 
@@ -14,6 +15,7 @@ Future<void> _pumpViewer(
   List<String>? calls,
   String? failingMethod,
 }) async {
+  SharedPreferences.setMockInitialValues(<String, Object>{});
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   final FakeViewPadding insets = FakeViewPadding(
@@ -65,6 +67,9 @@ Future<void> _pumpViewer(
         'renderables': 2,
         'sceneEntities': 3,
         'materialCount': 1,
+        'dimensionX': 1.65,
+        'dimensionY': 1.54,
+        'dimensionZ': 1.15,
         'camera': 'eye (0,0,3) target (0,0,0)',
         'cameraDistance': 3,
         'nearPlane': 0.1,
@@ -290,6 +295,51 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
 
     expect(find.textContaining('engine_error'), findsOneWidget);
+  });
+
+  testWidgets('Caja muestra dimensiones y conserva la unidad elegida', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(tester);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.tap(find.byTooltip('Medir'));
+    await tester.pump(const Duration(milliseconds: 420));
+    await tester.tap(find.byTooltip('Caja'));
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.textContaining('1.65'), findsOneWidget);
+    expect(find.byType(ActionChip), findsOneWidget);
+
+    await tester.tap(find.byType(ActionChip));
+    await tester.pump();
+    expect(find.textContaining('165.0'), findsOneWidget);
+    expect(find.text('cm'), findsOneWidget);
+
+    final SharedPreferences preferences =
+        await SharedPreferences.getInstance();
+    expect(preferences.getString('glbvisor_measure_unit_v1'), 'cm');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('el boton de vistas cicla y la camara manual muestra Libre', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    expect(find.bySemanticsLabel('Vista actual: Isométrica'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Vista actual: Isométrica'));
+    await tester.pump();
+    expect(find.bySemanticsLabel('Vista actual: Frente'), findsOneWidget);
+    expect(calls, contains('setViewPreset'));
+
+    await tester.drag(find.byType(Texture), const Offset(36, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(find.bySemanticsLabel('Vista actual: Libre'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   for (final (String label, Size size) in <(String, Size)>[

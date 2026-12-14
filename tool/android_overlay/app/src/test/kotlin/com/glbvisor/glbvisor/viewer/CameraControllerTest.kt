@@ -152,6 +152,66 @@ class CameraControllerTest {
     }
 
     @Test
+    fun cadaVistaConservaTargetYDistanciaYUsaSuPoseCardinal() {
+        val camera = controller().apply {
+            animateTo(
+                pose.copy(
+                    targetX = 0.2f,
+                    targetY = -0.1f,
+                    targetZ = 0.3f,
+                    distance = 3f,
+                ),
+                0,
+            )
+        }
+        val expected = listOf(
+            CameraViewPreset.FRONT to (0f to 0f),
+            CameraViewPreset.RIGHT to (90f to 0f),
+            CameraViewPreset.BACK to (-180f to 0f),
+            CameraViewPreset.LEFT to (-90f to 0f),
+            CameraViewPreset.ABOVE to (0f to 89f),
+            CameraViewPreset.BELOW to (0f to -89f),
+            CameraViewPreset.ISOMETRIC to (35f to 15f),
+        )
+
+        for ((preset, angles) in expected) {
+            camera.animateTo(preset, 0)
+            assertEquals(angles.first, camera.pose.yawDegrees, 0f)
+            assertEquals(angles.second, camera.pose.pitchDegrees, 0f)
+            assertEquals(0.2f, camera.pose.targetX, 0f)
+            assertEquals(-0.1f, camera.pose.targetY, 0f)
+            assertEquals(0.3f, camera.pose.targetZ, 0f)
+            assertEquals(3f, camera.pose.distance, 0f)
+        }
+    }
+
+    @Test
+    fun cicloDeVistasRespetaElOrdenSolicitado() {
+        val sequence = generateSequence(CameraViewPreset.FRONT) { it.next() }
+            .take(CameraViewPreset.entries.size + 1)
+            .toList()
+
+        assertEquals(
+            listOf(
+                CameraViewPreset.FRONT,
+                CameraViewPreset.RIGHT,
+                CameraViewPreset.BACK,
+                CameraViewPreset.LEFT,
+                CameraViewPreset.ABOVE,
+                CameraViewPreset.BELOW,
+                CameraViewPreset.ISOMETRIC,
+                CameraViewPreset.FRONT,
+            ),
+            sequence,
+        )
+        assertEquals(
+            "front",
+            CameraViewPreset.fromChannelId("front")?.channelId,
+        )
+        assertEquals(null, CameraViewPreset.fromChannelId("unknown"))
+    }
+
+    @Test
     fun resetDevuelveLaPoseInicialInmediataOAnimada() {
         val camera = controller()
         camera.onOrbit(200f, 70f)

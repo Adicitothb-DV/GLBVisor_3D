@@ -50,6 +50,7 @@ internal class FilamentRenderer(
         private const val TAG = "GlbVisor"
         private const val IBL_ASSET = "assets/ibl/studio_ibl.ktx"
         private const val FOV_DEGREES = 45.0
+        private const val VIEW_ANIMATION_DURATION_NANOS = 300_000_000L
         private const val MODEL_RADIUS = 1f
         private const val AUTO_ROTATE_RAD_PER_SECOND = 0.18f
         private const val AUTO_ROTATE_DEGREES_PER_SECOND = 10.31324f
@@ -101,6 +102,10 @@ internal class FilamentRenderer(
     private val lightEntity = engine.entityManager.create()
     private val lightManager = engine.lightManager
     private val modelLoader = ModelLoader(engine, scene)
+    private val boundsOverlayLazy = lazy(LazyThreadSafetyMode.NONE) {
+        BoundsOverlay(engine, scene, assets)
+    }
+    private val boundsOverlay by boundsOverlayLazy
 
     private val choreographer = Choreographer.getInstance()
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos -> onFrame(frameTimeNanos) }
@@ -138,6 +143,8 @@ internal class FilamentRenderer(
     private var beginFrameTrue = 0L
     private var beginFrameFalse = 0L
     private var modelLoaded = false
+    private var boundsRequested = false
+    private var boundsError: String? = null
     private var iblLoaded = false
     private var iblEnabled = true
     private var msaaActive = false
@@ -197,6 +204,27 @@ internal class FilamentRenderer(
             null
         }
         requestRender()
+    }
+
+    fun setBoundsVisible(visible: Boolean) {
+        if (visible && !modelLoaded) {
+            throw IllegalStateException("No hay un modelo listo para medir.")
+        }
+        boundsRequested = visible
+        boundsError = null
+        if (visible) {
+            updateBoundsOverlay(throwOnError = true)
+        } else if (boundsOverlayLazy.isInitialized()) {
+            boundsOverlay.hide()
+        }
+        requestRender()
+    }
+
+    fun setViewPreset(preset: CameraViewPreset) {
+        cameraGestureActive = false
+        pauseAutoRotate()
+        cameraController.animateTo(preset, VIEW_ANIMATION_DURATION_NANOS)
+        applyCameraPose()
     }
 
     fun onSurfaceDestroyed() {
@@ -342,6 +370,8 @@ internal class FilamentRenderer(
     fun startLoad(buffer: ByteBuffer, listener: LoadListener) {
         loadListener = listener
         modelLoaded = false
+        boundsError = null
+        if (boundsOverlayLazy.isInitialized()) boundsOverlay.hide()
         lastError = null
         try {
             modelLoader.beginLoad(buffer)
@@ -413,6 +443,11 @@ internal class FilamentRenderer(
             boxBefore = model.boxBefore,
             boxAfter = model.boxAfter,
             transformApplied = model.transformApplied,
+            boundsVisible = boundsOverlayLazy.isInitialized() && boundsOverlay.isVisible,
+            boundsError = boundsError,
+            dimensionX = model.bounds?.width,
+            dimensionY = model.bounds?.height,
+            dimensionZ = model.bounds?.depth,
             loadProgress = model.loadProgress,
             camera = "eye ${formatVec(eye)} hacia ${formatVec(target)}",
             cameraDistance = cameraDistance,
@@ -498,6 +533,7 @@ internal class FilamentRenderer(
                 modelLoaded = true
                 lastError = null
                 lastFrameNanos = 0L
+                if (boundsRequested) updateBoundsOverlay()
                 applyCameraPose()
                 // El modelo ya esta en la escena: fuerza un frame nuevo.
                 requestRender()
@@ -644,6 +680,29 @@ internal class FilamentRenderer(
             0.0, 1.0, 0.0,
         )
         requestRender()
+    }
+
+    private fun updateBoundsOverlay(throwOnError: Boolean = false) {
+        if (!boundsRequested || !modelLoaded) {
+            if (boundsOverlayLazy.isInitialized()) boundsOverlay.hide()
+            return
+        }
+        val bounds = modelLoader.modelStats.bounds
+        val root = modelLoader.rootEntity
+        if (bounds == null || root == null) {
+            if (boundsOverlayLazy.isInitialized()) boundsOverlay.hide()
+            return
+        }
+        try {
+            boundsOverlay.show(bounds, root)
+            boundsError = null
+        } catch (error: Throwable) {
+            if (boundsOverlayLazy.isInitialized()) boundsOverlay.hide()
+            boundsError =
+                "${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}"
+            Log.e(TAG, "No se pudo mostrar la caja envolvente", error)
+            if (throwOnError) throw error
+        }
     }
 
     private fun updateProjection() {
@@ -874,6 +933,7 @@ internal class FilamentRenderer(
         choreographer.removeFrameCallback(frameCallback)
         frameScheduled = false
         loadListener = null
+        if (boundsOverlayLazy.isInitialized()) boundsOverlay.destroy()
         modelLoader.destroy()
 
         swapChain?.let { engine.destroySwapChain(it) }

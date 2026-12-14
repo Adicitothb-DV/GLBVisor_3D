@@ -285,6 +285,25 @@ class ViewerController extends ChangeNotifier {
     return _cameraAction(() => _channel.resetCamera(animated: animated));
   }
 
+  Future<bool> setBoundsVisible(bool visible) =>
+      _featureAction(() => _channel.setBoundsVisible(visible));
+
+  Future<bool> setViewPreset(String preset) =>
+      _featureAction(() => _channel.setViewPreset(preset));
+
+  Future<bool> _featureAction(Future<void> Function() action) async {
+    if (_disposed || !hasViewer) return false;
+    try {
+      await action();
+      _probeMessage = null;
+      return true;
+    } on FilamentException catch (error) {
+      _probeMessage = '${error.code}: ${error.message}';
+      _notify();
+      return false;
+    }
+  }
+
   Future<void> _cameraAction(Future<void> Function() action) async {
     if (_disposed || !hasViewer) return;
     try {
