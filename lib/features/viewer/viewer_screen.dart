@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_navigator.dart';
 import '../../features/home/data/recents_controller.dart';
-import '../../core/format/file_size.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/widgets/app_button.dart';
@@ -17,9 +18,6 @@ import 'viewer_controller.dart';
 import 'widgets/filament_view.dart';
 
 /// Visor 3D. Muestra un asset de la app o un archivo del telefono.
-///
-/// El panel de diagnostico temporal sigue aqui hasta el paso en que se
-/// reorganicen las herramientas de prueba.
 class ViewerScreen extends StatefulWidget {
   const ViewerScreen({super.key, required this.source});
 
@@ -30,25 +28,49 @@ class ViewerScreen extends StatefulWidget {
   State<ViewerScreen> createState() => _ViewerScreenState();
 }
 
-class _ViewerScreenState extends State<ViewerScreen> {
+class _ViewerScreenState extends State<ViewerScreen>
+    with TickerProviderStateMixin {
   static const Color _magenta = Color(0xFFFF00FF);
   static const Duration _diagnosticsInterval = Duration(milliseconds: 800);
+  static const Duration _controlsFadeDuration = Duration(milliseconds: 200);
+  static const Duration _menuAnimationDuration = Duration(milliseconds: 220);
 
   final ViewerController _controller = ViewerController();
+  late final Widget _viewerLayer;
+  late final AnimationController _menuAnimation;
+  late final AnimationController _actionsAnimation;
   late ViewerSource _source;
   bool _loadRequested = false;
   int _lastRecordedGeneration = 0;
+  bool _controlsVisible = true;
   bool _showDiagnostics = false;
+  bool _menuExpanded = false;
+  bool _refreshingDiagnostics = false;
+  String? _activeMenuGroup;
   Timer? _diagnosticsTimer;
 
   @override
   void initState() {
     super.initState();
     _source = widget.source;
+    _menuAnimation = AnimationController(
+      vsync: this,
+      duration: _menuAnimationDuration,
+      reverseDuration: const Duration(milliseconds: 180),
+    );
+    _actionsAnimation = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 400),
+      reverseDuration: const Duration(milliseconds: 320),
+    );
+    _viewerLayer = FilamentView(
+      controller: _controller,
+      onCreated: _handleCreated,
+      onTap: _toggleControlsVisibility,
+      onGestureStart: _closeMenu,
+      borderRadius: 0,
+    );
     registerActiveViewer(_replaceSource);
-    _diagnosticsTimer = Timer.periodic(_diagnosticsInterval, (Timer _) {
-      unawaited(_controller.refreshDiagnostics());
-    });
     _controller.addListener(_maybeRecordRecent);
   }
 
@@ -57,6 +79,8 @@ class _ViewerScreenState extends State<ViewerScreen> {
     _controller.removeListener(_maybeRecordRecent);
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
+    _menuAnimation.dispose();
+    _actionsAnimation.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -98,7 +122,7 @@ class _ViewerScreenState extends State<ViewerScreen> {
   }
 
   void _back() {
-    Navigator.of(context).maybePop();
+    _handleBack();
   }
 
   void _setAutoRotate(bool enabled) {
@@ -106,9 +130,105 @@ class _ViewerScreenState extends State<ViewerScreen> {
   }
 
   void _toggleDiagnostics() {
-    setState(() => _showDiagnostics = !_showDiagnostics);
+    _closeMenu();
     if (_showDiagnostics) {
-      unawaited(_controller.refreshDiagnostics());
+      _closeDiagnostics();
+      return;
+    }
+    setState(() => _showDiagnostics = true);
+    unawaited(_refreshDiagnostics());
+    _diagnosticsTimer = Timer.periodic(_diagnosticsInterval, (Timer _) {
+      if (_showDiagnostics) unawaited(_refreshDiagnostics());
+    });
+  }
+
+  Future<void> _refreshDiagnostics() async {
+    if (_refreshingDiagnostics) return;
+    _refreshingDiagnostics = true;
+    try {
+      await _controller.refreshDiagnostics();
+    } finally {
+      _refreshingDiagnostics = false;
+    }
+  }
+
+  void _closeDiagnostics() {
+    _diagnosticsTimer?.cancel();
+    _diagnosticsTimer = null;
+    if (_showDiagnostics) {
+      setState(() => _showDiagnostics = false);
+    }
+  }
+
+  void _toggleControlsVisibility() {
+    final bool show = !_controlsVisible;
+    if (!show) {
+      _diagnosticsTimer?.cancel();
+      _diagnosticsTimer = null;
+      _menuAnimation.reverse();
+      _actionsAnimation.reverse();
+    }
+    setState(() {
+      _controlsVisible = show;
+      if (!show) {
+        _showDiagnostics = false;
+        _menuExpanded = false;
+        _activeMenuGroup = null;
+      }
+    });
+  }
+
+  void _toggleMenu() {
+    final bool expand = !_menuExpanded;
+    if (expand) _closeDiagnostics();
+    setState(() {
+      _menuExpanded = expand;
+      if (!expand) _activeMenuGroup = null;
+    });
+    if (expand) {
+      _menuAnimation.forward();
+    } else {
+      _menuAnimation.reverse();
+      _actionsAnimation.reverse();
+    }
+  }
+
+  void _closeMenu() {
+    if (!_menuExpanded && _activeMenuGroup == null) return;
+    setState(() {
+      _menuExpanded = false;
+      _activeMenuGroup = null;
+    });
+    _menuAnimation.reverse();
+    _actionsAnimation.reverse();
+  }
+
+  void _selectMenuGroup(String groupId) {
+    final bool close = _activeMenuGroup == groupId;
+    setState(() => _activeMenuGroup = close ? null : groupId);
+    if (close) {
+      _actionsAnimation.reverse();
+    } else {
+      _actionsAnimation.forward(from: 0);
+    }
+  }
+
+  void _handleBack() {
+    if (_menuExpanded) {
+      _closeMenu();
+    } else if (_showDiagnostics) {
+      _closeDiagnostics();
+    } else {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  void _onPopInvoked(bool didPop, Object? _) {
+    if (didPop) return;
+    if (_menuExpanded) {
+      _closeMenu();
+    } else if (_showDiagnostics) {
+      _closeDiagnostics();
     }
   }
 
@@ -145,19 +265,55 @@ class _ViewerScreenState extends State<ViewerScreen> {
   }
 
   void _measurePixels() {
-    unawaited(_controller.measurePixels());
+    unawaited(_measurePixelsAndReport());
+  }
+
+  Future<void> _measurePixelsAndReport() async {
+    await _controller.measurePixels();
+    final String? message = _controller.probeMessage;
+    if (message != null && message != 'Midiendo píxeles…') {
+      _showProbeMessage(message);
+    }
   }
 
   void _toggleProbe(String probe) {
-    unawaited(_controller.toggleProbe(probe));
+    final String? previousMessage = _controller.probeMessage;
+    unawaited(_toggleProbeAndReport(probe, previousMessage));
+  }
+
+  Future<void> _toggleProbeAndReport(
+    String probe,
+    String? previousMessage,
+  ) async {
+    await _controller.toggleProbe(probe);
+    final String? message = _controller.probeMessage;
+    if (message != null && message != previousMessage) {
+      _showProbeMessage(message);
+    }
+  }
+
+  void _showProbeMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _switchTexture() {
+    unawaited(_switchTextureAndReport());
+  }
+
+  Future<void> _switchTextureAndReport() async {
     final String current = _controller.diagnostics?.surfaceSource ?? '';
     final String next = current == 'surfaceTexture'
         ? 'producer'
         : 'surfaceTexture';
-    unawaited(_controller.switchTextureSource(next));
+    final bool switched = await _controller.switchTextureSource(next);
+    if (!switched) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar el origen de textura.',
+      );
+    }
   }
 
   static Color _themeBackground(BuildContext context) {
@@ -165,63 +321,148 @@ class _ViewerScreenState extends State<ViewerScreen> {
     return (isDark ? AppColors.dark : AppColors.light).background;
   }
 
+  List<_ViewerMenuGroup> _menuGroups({
+    required bool canProbe,
+    required bool canRotate,
+  }) {
+    final ViewerDiagnostics? data = _controller.diagnostics;
+    final String backgroundMode =
+        data?.backgroundMode ?? _controller.backgroundMode;
+    return <_ViewerMenuGroup>[
+      _ViewerMenuGroup(
+        id: 'camera',
+        label: 'Cámara',
+        icon: Icons.camera_alt_outlined,
+        actions: <_ViewerMenuAction>[
+          _ViewerMenuAction(
+            id: 'reset-camera',
+            label: 'Reiniciar cámara',
+            icon: Icons.center_focus_strong_rounded,
+            enabled: canProbe,
+            onTap: _resetCamera,
+          ),
+          _ViewerMenuAction(
+            id: 'auto-rotate',
+            label: _controller.autoRotate ? 'Detener auto-giro' : 'Auto-giro',
+            icon: Icons.autorenew_rounded,
+            enabled: canRotate,
+            isActive: _controller.autoRotate,
+            onTap: () => _setAutoRotate(!_controller.autoRotate),
+          ),
+        ],
+      ),
+      _ViewerMenuGroup(
+        id: 'developer',
+        label: 'Desarrollador',
+        icon: Icons.build_outlined,
+        actions: <_ViewerMenuAction>[
+          _ViewerMenuAction(
+            id: 'background',
+            label: 'Fondo transparente/sólido',
+            icon: Icons.layers_outlined,
+            enabled: canProbe,
+            isActive: backgroundMode == 'transparent',
+            onTap: _toggleBackgroundMode,
+          ),
+          _ViewerMenuAction(
+            id: 'texture-b',
+            label: 'Textura B',
+            icon: Icons.image_outlined,
+            enabled: canProbe,
+            isActive: data == null
+                ? null
+                : data.surfaceSource == 'surfaceTexture',
+            onTap: _switchTexture,
+          ),
+          _ViewerMenuAction(
+            id: 'reload',
+            label: 'Recargar modelo',
+            icon: Icons.refresh_rounded,
+            enabled: canProbe,
+            onTap: _reloadModel,
+          ),
+          _ViewerMenuAction(
+            id: 'measure-pixels',
+            label: 'Medir píxeles',
+            icon: Icons.grid_on_rounded,
+            enabled: canProbe,
+            onTap: _measurePixels,
+          ),
+          _ViewerMenuAction(
+            id: 'magenta',
+            label: 'Fondo magenta',
+            icon: Icons.color_lens_outlined,
+            enabled: canProbe,
+            onTap: _paintMagenta,
+          ),
+          _ViewerMenuAction(
+            id: 'theme-background',
+            label: 'Fondo tema',
+            icon: Icons.palette_outlined,
+            enabled: canProbe,
+            onTap: _paintTheme,
+          ),
+          _ViewerMenuAction(
+            id: 'culling',
+            label: 'Sin culling',
+            icon: Icons.visibility_off_outlined,
+            enabled: canProbe,
+            isActive: data?.cullingDisabled,
+            onTap: () => _toggleProbe('culling'),
+          ),
+          _ViewerMenuAction(
+            id: 'sun',
+            label: 'Luz x4',
+            icon: Icons.wb_sunny_outlined,
+            enabled: canProbe,
+            isActive: data == null ? null : data.sunIntensity > 80_000,
+            onTap: () => _toggleProbe('sun'),
+          ),
+          _ViewerMenuAction(
+            id: 'ibl',
+            label: 'Sin IBL',
+            icon: Icons.nights_stay_outlined,
+            enabled: canProbe,
+            isActive: data == null ? null : !data.iblEnabled,
+            onTap: () => _toggleProbe('ibl'),
+          ),
+        ],
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
-    final int? sizeBytes = switch (_source) {
-      FileSource(:final sizeBytes) => sizeBytes,
-      _ => null,
-    };
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return PopScope<Object?>(
+      canPop: !_menuExpanded && !_showDiagnostics,
+      onPopInvokedWithResult: _onPopInvoked,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          fit: StackFit.expand,
           children: <Widget>[
-            Text(
-              _source.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            if (sizeBytes != null)
-              Text(
-                formatFileSize(sizeBytes),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: palette.textSecondary,
-                ),
-              ),
-          ],
-        ),
-      ),
-      body: ListenableBuilder(
-        listenable: _controller,
-        builder: (BuildContext context, Widget? _) {
-          final bool busy =
-              _controller.status == ViewerStatus.creating ||
-              _controller.status == ViewerStatus.loading;
-          final bool canRotate = _controller.status == ViewerStatus.ready;
-          final bool canProbe = _controller.hasViewer;
+            Positioned.fill(child: _viewerLayer),
+            Positioned.fill(
+              child: ListenableBuilder(
+                listenable: _controller,
+                builder: (BuildContext context, Widget? _) {
+                  final bool busy =
+                      _controller.status == ViewerStatus.creating ||
+                      _controller.status == ViewerStatus.loading;
+                  final bool canRotate =
+                      _controller.status == ViewerStatus.ready;
+                  final bool canProbe = _controller.hasViewer;
+                  final bool isDark =
+                      Theme.of(context).brightness == Brightness.dark;
+                  final AppPalette palette = isDark
+                      ? AppColors.dark
+                      : AppColors.light;
+                  final List<_ViewerMenuGroup> groups = _menuGroups(
+                    canProbe: canProbe,
+                    canRotate: canRotate,
+                  );
 
-          return Stack(
-            children: <Widget>[
-              Positioned.fill(
-                child: FilamentView(
-                  controller: _controller,
-                  onCreated: _handleCreated,
-                  borderRadius: 0,
-                ),
-              ),
-              // Los controles flotantes evitan las barras del sistema. El borde
-              // superior ya lo consume el AppBar.
-              Positioned.fill(
-                child: AppSafeArea(
-                  top: false,
-                  child: Stack(
+                  return Stack(
                     children: <Widget>[
                       if (busy)
                         Positioned.fill(
@@ -231,6 +472,7 @@ class _ViewerScreenState extends State<ViewerScreen> {
                                 horizontal: AppSpacing.lg,
                               ),
                               child: GlassPanel(
+                                blur: false,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: AppSpacing.lg,
                                   vertical: AppSpacing.md,
@@ -288,109 +530,204 @@ class _ViewerScreenState extends State<ViewerScreen> {
                             ),
                           ),
                         ),
-                      Positioned(
-                        top: AppSpacing.sm,
-                        right: AppSpacing.md,
-                        bottom: 84,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: <Widget>[
-                            if (_showDiagnostics) ...<Widget>[
-                              Flexible(
-                                child: _DiagnosticsPanel(
-                                  diagnostics: _controller.diagnostics,
-                                  probeMessage: _controller.probeMessage,
-                                  palette: palette,
-                                  canProbe: canProbe,
-                                  onMagenta: canProbe ? _paintMagenta : null,
-                                  onThemeColor: canProbe ? _paintTheme : null,
-                                  onReload: canProbe ? _reloadModel : null,
-                                  onSwitchTexture: canProbe
-                                      ? _switchTexture
-                                      : null,
-                                  onMeasure: canProbe ? _measurePixels : null,
-                                  onBackgroundToggle: canProbe
-                                      ? _toggleBackgroundMode
-                                      : null,
-                                  onResetCamera: canProbe ? _resetCamera : null,
-                                  onCulling: canProbe
-                                      ? () => _toggleProbe('culling')
-                                      : null,
-                                  onSun: canProbe
-                                      ? () => _toggleProbe('sun')
-                                      : null,
-                                  onIbl: canProbe
-                                      ? () => _toggleProbe('ibl')
-                                      : null,
-                                ),
-                              ),
-                              const SizedBox(height: AppSpacing.sm),
-                            ],
-                            GlassPanel(
-                              padding: EdgeInsets.zero,
-                              borderRadius: AppRadius.pill,
-                              child: IconButton(
-                                tooltip: 'Diagnóstico',
-                                onPressed: _toggleDiagnostics,
-                                iconSize: 20,
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints.tightFor(
-                                  width: 40,
-                                  height: 40,
-                                ),
-                                icon: Icon(
-                                  _showDiagnostics
-                                      ? Icons.keyboard_arrow_down_rounded
-                                      : Icons.monitor_heart_outlined,
-                                  color: palette.textSecondary,
-                                ),
+                      Positioned.fill(
+                        child: AnimatedOpacity(
+                          opacity: _controlsVisible ? 1 : 0,
+                          duration: MediaQuery.of(context).disableAnimations
+                              ? Duration.zero
+                              : _controlsFadeDuration,
+                          curve: Curves.easeInOut,
+                          child: IgnorePointer(
+                            ignoring: !_controlsVisible,
+                            child: AppSafeArea(
+                              child: LayoutBuilder(
+                                builder:
+                                    (
+                                      BuildContext context,
+                                      BoxConstraints constraints,
+                                    ) {
+                                      final double panelWidth = math
+                                          .min(
+                                            280.0,
+                                            math.max(
+                                              0.0,
+                                              constraints.maxWidth - 80,
+                                            ),
+                                          )
+                                          .toDouble();
+                                      return Stack(
+                                        children: <Widget>[
+                                          if (_menuExpanded)
+                                            Positioned.fill(
+                                              child: GestureDetector(
+                                                behavior: HitTestBehavior
+                                                    .translucent,
+                                                onTap: _closeMenu,
+                                                child: const SizedBox.expand(),
+                                              ),
+                                            ),
+                                          Positioned(
+                                            top: AppSpacing.sm,
+                                            left: AppSpacing.sm,
+                                            right: 64,
+                                            child: Row(
+                                              children: <Widget>[
+                                                _CircleControl(
+                                                  tooltip: 'Atrás',
+                                                  icon: Icons
+                                                      .arrow_back_rounded,
+                                                  palette: palette,
+                                                  onPressed: _handleBack,
+                                                ),
+                                                const SizedBox(
+                                                  width: AppSpacing.sm,
+                                                ),
+                                                Expanded(
+                                                  child: GestureDetector(
+                                                    behavior:
+                                                        HitTestBehavior.opaque,
+                                                    onTap: _closeMenu,
+                                                    child: GlassPanel(
+                                                      blur: false,
+                                                      borderRadius:
+                                                          AppRadius.pill,
+                                                      padding:
+                                                          const EdgeInsets
+                                                              .symmetric(
+                                                            horizontal:
+                                                                AppSpacing.md,
+                                                            vertical:
+                                                                AppSpacing.sm,
+                                                          ),
+                                                      child: Text(
+                                                        _source.title,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style:
+                                                            Theme.of(context)
+                                                                .textTheme
+                                                                .bodyMedium
+                                                                ?.copyWith(
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w600,
+                                                                ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Positioned(
+                                            top: AppSpacing.sm,
+                                            right: AppSpacing.sm,
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.end,
+                                              children: <Widget>[
+                                                _CircleControl(
+                                                  tooltip: _showDiagnostics
+                                                      ? 'Cerrar diagnóstico'
+                                                      : 'Diagnóstico',
+                                                  icon: _showDiagnostics
+                                                      ? Icons
+                                                            .keyboard_arrow_up_rounded
+                                                      : Icons
+                                                            .monitor_heart_outlined,
+                                                  palette: palette,
+                                                  onPressed:
+                                                      _toggleDiagnostics,
+                                                  semanticValue:
+                                                      _showDiagnostics
+                                                      ? 'Abierto'
+                                                      : 'Cerrado',
+                                                ),
+                                                if (_showDiagnostics) ...<Widget>[
+                                                  const SizedBox(
+                                                    height: AppSpacing.sm,
+                                                  ),
+                                                  SizedBox(
+                                                    width: panelWidth,
+                                                    child: _DiagnosticsPanel(
+                                                      diagnostics: _controller
+                                                          .diagnostics,
+                                                      probeMessage:
+                                                          _controller
+                                                              .probeMessage,
+                                                      palette: palette,
+                                                      maxHeight:
+                                                          constraints.maxHeight *
+                                                          0.45,
+                                                      onCopy:
+                                                          _copyDiagnostics,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          Positioned.fill(
+                                            child: _SpeedDial(
+                                              groups: groups,
+                                              expanded: _menuExpanded,
+                                              activeGroup: _activeMenuGroup,
+                                              menuAnimation: _menuAnimation,
+                                              actionsAnimation:
+                                                  _actionsAnimation,
+                                              onToggle: _toggleMenu,
+                                              onSelectGroup: _selectMenuGroup,
+                                              onAction:
+                                                  (_ViewerMenuAction action) {
+                                                    action.onTap();
+                                                    _closeMenu();
+                                                  },
+                                              availableHeight:
+                                                  constraints.maxHeight,
+                                              palette: palette,
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    },
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                      Positioned(
-                        left: AppSpacing.lg,
-                        right: AppSpacing.lg,
-                        bottom: AppSpacing.lg,
-                        child: GlassPanel(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.lg,
-                            vertical: AppSpacing.sm,
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Icon(
-                                Icons.autorenew_rounded,
-                                size: 20,
-                                color: palette.textSecondary,
-                              ),
-                              const SizedBox(width: AppSpacing.sm),
-                              Expanded(
-                                child: Text(
-                                  'Auto-giro',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.bodyMedium,
-                                ),
-                              ),
-                              Switch(
-                                value: _controller.autoRotate,
-                                onChanged: canRotate ? _setAutoRotate : null,
-                              ),
-                            ],
                           ),
                         ),
                       ),
                     ],
-                  ),
-                ),
+                  );
+                },
               ),
-            ],
-          );
-        },
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  Future<void> _copyDiagnostics() async {
+    final String text = _formatDiagnostics(
+      _controller.diagnostics,
+      probeMessage: _controller.probeMessage,
+    );
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No se pudo copiar el diagnóstico: ${error.message ?? error.code}',
+          ),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Diagnóstico copiado')),
     );
   }
 }
@@ -417,6 +754,7 @@ class _ErrorCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return GlassPanel(
+      blur: false,
       padding: const EdgeInsets.all(AppSpacing.xl),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -470,244 +808,579 @@ class _ErrorCard extends StatelessWidget {
   }
 }
 
-/// Panel temporal de diagnostico: estado del render, escena, camara, luces y
-/// botones de aislamiento.
+class _CircleControl extends StatelessWidget {
+  const _CircleControl({
+    required this.tooltip,
+    required this.icon,
+    required this.palette,
+    required this.onPressed,
+    this.isActive = false,
+    this.semanticValue,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final AppPalette palette;
+  final VoidCallback? onPressed;
+  final bool isActive;
+  final String? semanticValue;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: tooltip,
+      value: semanticValue,
+      onTap: onPressed,
+      child: ExcludeSemantics(
+        child: GlassPanel(
+          blur: false,
+          opacity: isActive ? 0.88 : 0.72,
+          padding: EdgeInsets.zero,
+          borderRadius: AppRadius.pill,
+          child: IconButton(
+            tooltip: tooltip,
+            onPressed: onPressed,
+            iconSize: 20,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            color: isActive ? palette.accent : palette.textPrimary,
+            icon: Icon(icon),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ViewerMenuAction {
+  const _ViewerMenuAction({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.enabled = true,
+    this.isActive,
+  });
+
+  final String id;
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool enabled;
+  final bool? isActive;
+}
+
+class _ViewerMenuGroup {
+  const _ViewerMenuGroup({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.actions,
+  });
+
+  final String id;
+  final String label;
+  final IconData icon;
+  final List<_ViewerMenuAction> actions;
+}
+
+class _SpeedDial extends StatelessWidget {
+  const _SpeedDial({
+    required this.groups,
+    required this.expanded,
+    required this.activeGroup,
+    required this.menuAnimation,
+    required this.actionsAnimation,
+    required this.onToggle,
+    required this.onSelectGroup,
+    required this.onAction,
+    required this.availableHeight,
+    required this.palette,
+  });
+
+  final List<_ViewerMenuGroup> groups;
+  final bool expanded;
+  final String? activeGroup;
+  final Animation<double> menuAnimation;
+  final Animation<double> actionsAnimation;
+  final VoidCallback onToggle;
+  final ValueChanged<String> onSelectGroup;
+  final ValueChanged<_ViewerMenuAction> onAction;
+  final double availableHeight;
+  final AppPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        for (int index = 0; index < groups.length; index++)
+          _buildGroup(groups[index], index),
+        for (int index = 0; index < groups.length; index++)
+          if (activeGroup == groups[index].id)
+            _buildActions(groups[index], index),
+        Positioned(
+          left: 0,
+          bottom: AppSpacing.sm,
+          child: _CircleControl(
+            tooltip: expanded ? 'Cerrar herramientas' : 'Herramientas',
+            icon: expanded ? Icons.close_rounded : Icons.add_rounded,
+            palette: palette,
+            onPressed: onToggle,
+            isActive: expanded,
+            semanticValue: expanded ? 'Abierto' : 'Cerrado',
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGroup(_ViewerMenuGroup group, int index) {
+    final double start = groups.length < 2
+        ? 0
+        : 0.18 * index / (groups.length - 1);
+    final Interval interval = Interval(
+      start,
+      1,
+      curve: Curves.easeOutCubic,
+    );
+    return Positioned(
+      left: 0,
+      bottom: AppSpacing.sm + 56 + index * 56,
+      child: AnimatedBuilder(
+        key: ValueKey<String>(group.id),
+        animation: menuAnimation,
+        builder: (BuildContext context, Widget? _) {
+          final double value = interval.transform(menuAnimation.value);
+          return Visibility(
+            visible: value > 0.001,
+            maintainAnimation: true,
+            maintainState: true,
+            child: IgnorePointer(
+              ignoring: !expanded,
+              child: Opacity(
+                opacity: value,
+                child: Transform.translate(
+                  offset: Offset(0, (1 - value) * 12),
+                  child: Transform.scale(
+                    scale: 0.8 + (0.2 * value),
+                    child: _CircleControl(
+                      tooltip: group.label,
+                      icon: group.icon,
+                      palette: palette,
+                      isActive: activeGroup == group.id,
+                      semanticValue: activeGroup == group.id
+                          ? 'Abierto'
+                          : 'Cerrado',
+                      onPressed: () => onSelectGroup(group.id),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildActions(_ViewerMenuGroup group, int groupIndex) {
+    if (group.actions.isEmpty) return const SizedBox.shrink();
+    final int rows = (group.actions.length / 3).ceil();
+    final double gridHeight = rows * 48 + (rows - 1) * AppSpacing.sm;
+    final double groupCenter =
+        AppSpacing.sm + 56 + groupIndex * 56 + 24;
+    final double bottom = (groupCenter - gridHeight / 2)
+        .clamp(0, math.max(0, availableHeight - gridHeight))
+        .toDouble();
+
+    return Positioned(
+      left: AppSpacing.sm + 56,
+      bottom: bottom,
+      child: SizedBox(
+        width: 3 * 48 + 2 * AppSpacing.sm,
+        height: gridHeight,
+        child: GridView.count(
+          padding: EdgeInsets.zero,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisCount: 3,
+          crossAxisSpacing: AppSpacing.sm,
+          mainAxisSpacing: AppSpacing.sm,
+          children: <Widget>[
+            for (int index = 0; index < group.actions.length; index++)
+              _buildAction(group.actions[index], index, group.actions.length),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAction(_ViewerMenuAction action, int index, int actionCount) {
+    final double start = actionCount <= 1
+        ? 0
+        : 0.5 * index / (actionCount - 1);
+    final Interval interval = Interval(
+      start,
+      start + 0.5,
+      curve: Curves.easeOutCubic,
+    );
+    return AnimatedBuilder(
+      key: ValueKey<String>(action.id),
+      animation: actionsAnimation,
+      builder: (BuildContext context, Widget? _) {
+        final double value = interval.transform(actionsAnimation.value);
+        return Visibility(
+          visible: value > 0.001,
+          maintainAnimation: true,
+          maintainState: true,
+          child: IgnorePointer(
+            ignoring: !expanded || !action.enabled || value < 0.7,
+            child: Opacity(
+              opacity: value,
+              child: Transform.scale(
+                scale: 0.8 + (0.2 * value),
+                child: Semantics(
+                  button: true,
+                  enabled: action.enabled,
+                  label: action.label,
+                  onTap: action.enabled ? () => onAction(action) : null,
+                  value: action.isActive == null
+                      ? null
+                      : action.isActive!
+                      ? 'Activado'
+                      : 'Desactivado',
+                  child: ExcludeSemantics(
+                    child: GlassPanel(
+                      blur: false,
+                      opacity: action.isActive == true ? 0.9 : 0.72,
+                      padding: EdgeInsets.zero,
+                      borderRadius: AppRadius.pill,
+                      child: IconButton(
+                        tooltip: action.label,
+                        onPressed: action.enabled
+                            ? () => onAction(action)
+                            : null,
+                        iconSize: 20,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 48,
+                          height: 48,
+                        ),
+                        color: action.isActive == true
+                            ? palette.accent
+                            : palette.textPrimary,
+                        icon: Icon(action.icon),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _DiagnosticRow {
+  const _DiagnosticRow(this.label, this.value);
+
+  final String label;
+  final String value;
+}
+
+class _DiagnosticSection {
+  const _DiagnosticSection(this.title, this.rows);
+
+  final String title;
+  final List<_DiagnosticRow> rows;
+}
+
+List<_DiagnosticSection> _diagnosticSections(
+  ViewerDiagnostics? data, {
+  String? probeMessage,
+}) {
+  if (data == null) {
+    return <_DiagnosticSection>[
+      for (final String title in <String>[
+        'Motor',
+        'Escena',
+        'Cámara',
+        'Rendimiento',
+      ])
+        _DiagnosticSection(title, const <_DiagnosticRow>[]),
+    ];
+  }
+
+  final String backgroundRead = data.backgroundReadAlpha < 0
+      ? '—'
+      : '${data.backgroundReadHex} α${data.backgroundReadAlpha}';
+  return <_DiagnosticSection>[
+    _DiagnosticSection('Motor', <_DiagnosticRow>[
+      _DiagnosticRow('Filament', data.filamentVersion),
+      _DiagnosticRow('Backend', data.backend),
+      _DiagnosticRow('GPU', data.gpu),
+      _DiagnosticRow('Surface', data.surfaceSource),
+      _DiagnosticRow('Textura', '${data.widthPx}×${data.heightPx} px'),
+      _DiagnosticRow('Viewport', data.viewport),
+      _DiagnosticRow('MSAA', data.msaa ? 'sí' : 'no'),
+      _DiagnosticRow('Color', data.clearColorHex),
+      _DiagnosticRow(
+        'Fondo',
+        'pedido ${data.requestedBackgroundHex} / leído $backgroundRead',
+      ),
+      _DiagnosticRow(
+        'Modo fondo',
+        data.backgroundMode == 'transparent' ? 'transparente' : 'sólido',
+      ),
+      if (data.backgroundFallbackReason != null)
+        _DiagnosticRow('Fallo fondo', data.backgroundFallbackReason!),
+      if (probeMessage != null) _DiagnosticRow('Aviso', probeMessage),
+      if (data.lastError != null) _DiagnosticRow('Error', data.lastError!),
+    ]),
+    _DiagnosticSection('Escena', <_DiagnosticRow>[
+      _DiagnosticRow('Modelo', data.modelLoaded ? 'sí' : 'no'),
+      _DiagnosticRow('Carga', '${(data.loadProgress * 100).round()} %'),
+      _DiagnosticRow(
+        'Entidades',
+        '${data.entities} ent · ${data.renderables} rend · '
+            '${data.sceneEntities} esc',
+      ),
+      _DiagnosticRow('Renderable', data.renderableDetail ?? '—'),
+      _DiagnosticRow('Materiales', '${data.materialCount}'),
+      _DiagnosticRow(
+        'IBL',
+        '${data.iblLoaded ? data.iblMode : 'no'} · '
+            '${data.iblEnabled ? 'activo' : 'apagado'} · '
+            '${data.iblIntensity.round()}',
+      ),
+      _DiagnosticRow(
+        'Luces',
+        '${data.lightCount} · sol ${data.sunIntensity.round()} · '
+            'IBL ${data.iblEnabled ? data.iblIntensity.round() : 0}',
+      ),
+      if (data.iblError != null) _DiagnosticRow('Fallo IBL', data.iblError!),
+      _DiagnosticRow(
+        'Culling',
+        data.cullingDisabled ? 'apagado' : 'activo',
+      ),
+      _DiagnosticRow(
+        'Píxeles',
+        data.pixelMeasured
+            ? '${data.pixelDifferent} de ${data.pixelTotal} ≠ fondo'
+            : 'sin medir',
+      ),
+      _DiagnosticRow(
+        'Centro',
+        '${data.pixelCenterHex} · fondo ${data.pixelBackgroundHex}',
+      ),
+      _DiagnosticRow('Media', data.pixelAverageHex),
+      if (data.pixelError != null)
+        _DiagnosticRow('Fallo píxel', data.pixelError!),
+      _DiagnosticRow('Caja antes', data.boxBefore ?? '—'),
+      _DiagnosticRow('Caja ahora', data.boxAfter ?? '—'),
+      _DiagnosticRow('Encuadre', data.transformApplied ? 'aplicado' : 'no'),
+    ]),
+    _DiagnosticSection('Cámara', <_DiagnosticRow>[
+      _DiagnosticRow('Cámara', data.camera),
+      _DiagnosticRow(
+        'Proyección',
+        'd ${data.cameraDistance.toStringAsFixed(2)} · '
+            'n ${data.nearPlane.toStringAsFixed(2)} · '
+            'f ${data.farPlane.toStringAsFixed(2)}',
+      ),
+      _DiagnosticRow(
+        'Campo',
+        'fov ${data.fovDegrees.toStringAsFixed(1)}° · '
+            'aspect ${data.aspect.toStringAsFixed(2)}',
+      ),
+      _DiagnosticRow('Auto-giro', data.autoRotate ? 'activo' : 'apagado'),
+    ]),
+    _DiagnosticSection('Rendimiento', <_DiagnosticRow>[
+      _DiagnosticRow(
+        'Frames',
+        '${data.frames} · true ${data.beginFrameTrue} / '
+            'false ${data.beginFrameFalse}',
+      ),
+      _DiagnosticRow(
+        'Entrada cámara',
+        '${data.cameraInputEventsPerSecond} eventos/s',
+      ),
+      _DiagnosticRow(
+        'Frames en gestos',
+        '${data.gestureFramesPerSecond} fps',
+      ),
+    ]),
+  ];
+}
+
+String _formatDiagnostics(
+  ViewerDiagnostics? data, {
+  String? probeMessage,
+}) {
+  final List<_DiagnosticSection> sections = _diagnosticSections(
+    data,
+    probeMessage: probeMessage,
+  );
+  return <String>[
+    'Diagnóstico',
+    for (final _DiagnosticSection section in sections) ...<String>[
+      '',
+      section.title,
+      if (section.rows.isEmpty)
+        'Sin datos todavía.'
+      else
+        for (final _DiagnosticRow row in section.rows)
+          '${row.label}: ${row.value}',
+    ],
+  ].join('\n');
+}
+
 class _DiagnosticsPanel extends StatelessWidget {
   const _DiagnosticsPanel({
     required this.diagnostics,
     required this.probeMessage,
     required this.palette,
-    required this.canProbe,
-    required this.onMagenta,
-    required this.onThemeColor,
-    required this.onReload,
-    required this.onSwitchTexture,
-    required this.onMeasure,
-    required this.onBackgroundToggle,
-    required this.onResetCamera,
-    required this.onCulling,
-    required this.onSun,
-    required this.onIbl,
+    required this.maxHeight,
+    required this.onCopy,
   });
 
   final ViewerDiagnostics? diagnostics;
   final String? probeMessage;
   final AppPalette palette;
-  final bool canProbe;
-  final VoidCallback? onMagenta;
-  final VoidCallback? onThemeColor;
-  final VoidCallback? onReload;
-  final VoidCallback? onSwitchTexture;
-  final VoidCallback? onMeasure;
-  final VoidCallback? onBackgroundToggle;
-  final VoidCallback? onResetCamera;
-  final VoidCallback? onCulling;
-  final VoidCallback? onSun;
-  final VoidCallback? onIbl;
+  final double maxHeight;
+  final VoidCallback onCopy;
 
   @override
   Widget build(BuildContext context) {
-    final ViewerDiagnostics? data = diagnostics;
-    final String backgroundMode = data?.backgroundMode ?? 'transparent';
-    final TextStyle labelStyle = TextStyle(
-      fontFamily: 'Inter',
-      fontSize: 10,
-      color: palette.textSecondary,
+    final List<_DiagnosticSection> sections = _diagnosticSections(
+      diagnostics,
+      probeMessage: probeMessage,
     );
-    final TextStyle valueStyle = TextStyle(
-      fontFamily: 'Inter',
-      fontSize: 10,
-      fontWeight: FontWeight.w600,
-      color: palette.textPrimary,
-    );
-
-    Widget row(String label, String value, {Color? color}) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 2),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            SizedBox(width: 78, child: Text(label, style: labelStyle)),
-            Expanded(
-              child: Text(value, style: valueStyle.copyWith(color: color)),
-            ),
-          ],
-        ),
-      );
-    }
-
-    Widget button(String label, VoidCallback? action) {
-      return Padding(
-        padding: const EdgeInsets.only(right: 4, bottom: 4),
-        child: OutlinedButton(
-          onPressed: action,
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 26),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
-            textStyle: const TextStyle(
-              fontFamily: 'Inter',
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          child: Text(label),
-        ),
-      );
-    }
+    final TextStyle labelStyle =
+        Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: palette.textSecondary,
+        ) ??
+        TextStyle(color: palette.textSecondary);
+    final TextStyle valueStyle =
+        Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: palette.textPrimary,
+          fontWeight: FontWeight.w600,
+        ) ??
+        TextStyle(color: palette.textPrimary, fontWeight: FontWeight.w600);
 
     return GlassPanel(
-      padding: const EdgeInsets.all(AppSpacing.md),
+      blur: false,
+      opacity: 0.82,
+      padding: const EdgeInsets.all(AppSpacing.sm),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 250, maxHeight: 470),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                'Diagnóstico',
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: palette.textPrimary,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              if (data == null)
-                Text('Sin datos todavía.', style: labelStyle)
-              else ...<Widget>[
-                row('Filament', data.filamentVersion),
-                row('Backend', data.backend),
-                row('GPU', data.gpu),
-                row('Surface', data.surfaceSource),
-                row('Textura', '${data.widthPx}×${data.heightPx} px'),
-                row('Viewport', data.viewport),
-                row('MSAA', data.msaa ? 'sí' : 'no'),
-                row('Modelo', data.modelLoaded ? 'sí' : 'no'),
-                row(
-                  'IBL',
-                  data.iblLoaded
-                      ? '${data.iblMode} · ${data.iblIntensity.round()}'
-                      : 'no',
-                  color: data.iblLoaded ? null : palette.error,
-                ),
-                row('Color', data.clearColorHex),
-                row(
-                  'Fondo:',
-                  'pedido ${data.requestedBackgroundHex} / leído '
-                      '${data.backgroundReadAlpha < 0 ? '—' : '${data.backgroundReadHex} α${data.backgroundReadAlpha}'}',
-                ),
-                row(
-                  'Modo fondo',
-                  data.backgroundMode == 'transparent'
-                      ? 'transparente'
-                      : 'sólido',
-                ),
-                if (data.backgroundFallbackReason != null)
-                  row(
-                    'Fallo fondo',
-                    data.backgroundFallbackReason!,
-                    color: palette.error,
-                  ),
-                row(
-                  'Entrada de cámara (eventos/s)',
-                  '${data.cameraInputEventsPerSecond}',
-                ),
-                row(
-                  'Frames durante gestos (fps)',
-                  '${data.gestureFramesPerSecond}',
-                ),
-                row(
-                  'Frames',
-                  '${data.frames} · true ${data.beginFrameTrue} / false ${data.beginFrameFalse}',
-                ),
-                row(
-                  'Escena',
-                  '${data.entities} ent · ${data.renderables} rend · '
-                      '${data.sceneEntities} esc',
-                ),
-                row('Renderable', data.renderableDetail ?? '—'),
-                row('Materiales', '${data.materialCount}'),
-                row(
-                  'Culling',
-                  data.cullingDisabled ? 'apagado' : 'activo',
-                  color: data.cullingDisabled ? palette.accent : null,
-                ),
-                row(
-                  'Píxeles',
-                  data.pixelMeasured
-                      ? '${data.pixelDifferent} de ${data.pixelTotal} ≠ fondo'
-                      : 'sin medir',
-                  color: data.pixelMeasured && data.pixelDifferent > 0
-                      ? palette.accent
-                      : null,
-                ),
-                row(
-                  'Centro',
-                  '${data.pixelCenterHex} · fondo ${data.pixelBackgroundHex}',
-                ),
-                row('Media', data.pixelAverageHex),
-                if (data.pixelError != null)
-                  row('Fallo píxel', data.pixelError!, color: palette.error),
-                row('Caja antes', data.boxBefore ?? '—'),
-                row('Caja ahora', data.boxAfter ?? '—'),
-                row('Encuadre', data.transformApplied ? 'aplicado' : 'no'),
-                row('Carga', '${(data.loadProgress * 100).round()} %'),
-                row('Cámara', data.camera),
-                row(
-                  'Proyección',
-                  'd ${data.cameraDistance.toStringAsFixed(2)} · '
-                      'n ${data.nearPlane.toStringAsFixed(2)} · '
-                      'f ${data.farPlane.toStringAsFixed(2)}',
-                ),
-                row(
-                  'Campo',
-                  'fov ${data.fovDegrees.toStringAsFixed(1)}° · '
-                      'aspect ${data.aspect.toStringAsFixed(2)}',
-                ),
-                row(
-                  'Luces',
-                  '${data.lightCount} · sol ${data.sunIntensity.round()} · '
-                      'ibl ${data.iblEnabled ? data.iblIntensity.round() : 0}',
-                ),
-                if (data.iblError != null)
-                  row('Fallo IBL', data.iblError!, color: palette.error),
-                if (data.lastError != null)
-                  row('Error', data.lastError!, color: palette.error),
-              ],
-              if (probeMessage != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: AppSpacing.xs),
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
                   child: Text(
-                    probeMessage!,
-                    style: valueStyle.copyWith(color: palette.accent),
+                    'Diagnóstico',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: palette.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              const SizedBox(height: AppSpacing.sm),
-              Wrap(
-                children: <Widget>[
-                  button('Fondo magenta', onMagenta),
-                  button('Fondo tema', onThemeColor),
-                  button('Recargar modelo', onReload),
-                  button('Textura B', onSwitchTexture),
-                  button('Medir píxeles', onMeasure),
-                  button(
-                    backgroundMode == 'transparent'
-                        ? 'Fondo: sólido'
-                        : 'Fondo: transparente',
-                    onBackgroundToggle,
+                TextButton.icon(
+                  onPressed: onCopy,
+                  icon: const Icon(Icons.copy_rounded, size: 16),
+                  label: const Text('Copiar'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  button('Reiniciar cámara', onResetCamera),
-                  button('Sin culling', onCulling),
-                  button('Luz x4', onSun),
-                  button('Sin IBL', onIbl),
-                ],
+                ),
+              ],
+            ),
+            if (diagnostics == null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.sm),
+                  child: Text('Sin datos todavía.', style: labelStyle),
+                ),
               ),
-            ],
-          ),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final _DiagnosticSection section in sections)
+                      ExpansionTile(
+                        key: PageStorageKey<String>(
+                          'viewer-diagnostics-${section.title}',
+                        ),
+                        title: Text(
+                          section.title,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: palette.textPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        tilePadding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.sm,
+                        ),
+                        childrenPadding: const EdgeInsets.fromLTRB(
+                          AppSpacing.sm,
+                          0,
+                          AppSpacing.sm,
+                          AppSpacing.sm,
+                        ),
+                        children: <Widget>[
+                          if (section.rows.isEmpty)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'Sin datos todavía.',
+                                style: labelStyle,
+                              ),
+                            )
+                          else
+                            for (final _DiagnosticRow row in section.rows)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: AppSpacing.xs,
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    SizedBox(
+                                      width: 92,
+                                      child: Text(
+                                        row.label,
+                                        style: labelStyle,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        row.value,
+                                        style: valueStyle,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

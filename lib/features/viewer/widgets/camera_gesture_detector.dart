@@ -15,10 +15,14 @@ class CameraGestureDetector extends StatefulWidget {
     super.key,
     required this.controller,
     required this.child,
+    this.onTap,
+    this.onGestureStart,
   });
 
   final ViewerController controller;
   final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onGestureStart;
 
   @override
   State<CameraGestureDetector> createState() => _CameraGestureDetectorState();
@@ -83,6 +87,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
         children: <Widget>[
           GestureDetector(
             behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
             onDoubleTap: () {
               if (!_blockedBySystemInset) {
                 unawaited(widget.controller.resetCamera(animated: true));
@@ -115,6 +120,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
 
   void _onPointerDown(PointerDownEvent event) {
     if (_pointers.isEmpty) {
+      widget.onGestureStart?.call();
       final EdgeInsets insets = MediaQuery.systemGestureInsetsOf(context);
       _blockedBySystemInset =
           event.position.dx < insets.left ||

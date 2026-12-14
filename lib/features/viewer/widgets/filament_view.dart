@@ -14,6 +14,8 @@ class FilamentView extends StatefulWidget {
     super.key,
     required this.controller,
     this.onCreated,
+    this.onTap,
+    this.onGestureStart,
     this.borderRadius = AppRadius.md,
     this.msaaEnabled = true,
   });
@@ -22,6 +24,9 @@ class FilamentView extends StatefulWidget {
 
   /// Se llama una sola vez, cuando la textura nativa ya existe.
   final VoidCallback? onCreated;
+
+  final VoidCallback? onTap;
+  final VoidCallback? onGestureStart;
 
   final double borderRadius;
 
@@ -99,6 +104,8 @@ class _FilamentViewState extends State<FilamentView> {
                 return SizedBox.expand(
                   child: CameraGestureDetector(
                     controller: widget.controller,
+                    onTap: widget.onTap,
+                    onGestureStart: widget.onGestureStart,
                     child: Texture(
                       textureId: textureId,
                       filterQuality: FilterQuality.low,

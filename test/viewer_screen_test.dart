@@ -1,0 +1,324 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:glbvisor/core/theme/app_theme.dart';
+import 'package:glbvisor/features/viewer/data/viewer_source.dart';
+import 'package:glbvisor/features/viewer/viewer_screen.dart';
+import 'package:material_ui/material_ui.dart';
+
+const MethodChannel _viewerChannel = MethodChannel('glbvisor/viewer');
+
+Future<void> _pumpViewer(
+  WidgetTester tester, {
+  Size size = const Size(412, 915),
+  double textScale = 1,
+  List<String>? calls,
+  String? failingMethod,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  final FakeViewPadding insets = FakeViewPadding(
+    left: size.width > size.height ? 48 : 0,
+    top: 48,
+    right: size.width > size.height ? 48 : 0,
+    bottom: 48,
+  );
+  tester.view.padding = insets;
+  tester.view.viewPadding = insets;
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
+
+  addTearDown(tester.view.reset);
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+  final TestDefaultBinaryMessenger messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(_viewerChannel, (MethodCall call) async {
+    calls?.add(call.method);
+    if (call.method == failingMethod) {
+      throw PlatformException(
+        code: 'engine_error',
+        message: 'Fallo simulado',
+      );
+    }
+    if (call.method == 'createViewer' || call.method == 'setTextureSource') {
+      return 7;
+    }
+    if (call.method == 'getDiagnostics') {
+      return <String, Object>{
+        'viewerCreated': true,
+        'filamentVersion': '1.81.2',
+        'backend': 'OPENGL',
+        'gpu': 'Test GPU',
+        'widthPx': 412,
+        'heightPx': 915,
+        'viewport': '0,0 412×915',
+        'frames': 12,
+        'beginFrameTrue': 12,
+        'beginFrameFalse': 0,
+        'modelLoaded': true,
+        'iblLoaded': true,
+        'iblEnabled': true,
+        'iblMode': 'KTX',
+        'iblIntensity': 22000,
+        'msaa': true,
+        'autoRotate': false,
+        'entities': 4,
+        'renderables': 2,
+        'sceneEntities': 3,
+        'materialCount': 1,
+        'camera': 'eye (0,0,3) target (0,0,0)',
+        'cameraDistance': 3,
+        'nearPlane': 0.1,
+        'farPlane': 100,
+        'fovDegrees': 45,
+        'aspect': 0.45,
+        'lightCount': 1,
+        'sunIntensity': 40000,
+        'surfaceSource': 'producer',
+        'backgroundMode': 'transparent',
+      };
+    }
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(_viewerChannel, null));
+
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      home: const ViewerScreen(
+        source: AssetSource('assets/models/test.glb'),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 200));
+  await tester.pump(const Duration(milliseconds: 250));
+}
+
+void main() {
+  testWidgets('el menú abre por niveles y se cierra al tocar fuera', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(tester);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.byTooltip('Cámara'), findsOneWidget);
+    expect(find.byTooltip('Desarrollador'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Cámara'));
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(find.byTooltip('Reiniciar cámara'), findsOneWidget);
+    expect(find.byTooltip('Auto-giro'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(find.byTooltip('Reiniciar cámara'), findsNothing);
+    expect(find.byTooltip('Fondo magenta'), findsOneWidget);
+    expect(find.byTooltip('Sin IBL'), findsOneWidget);
+    expect(
+      tester.getCenter(find.byTooltip('Fondo magenta')).dx,
+      greaterThan(tester.getCenter(find.byTooltip('Desarrollador')).dx),
+    );
+
+    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.pump();
+    expect(find.byTooltip('Fondo magenta'), findsNothing);
+    expect(find.byTooltip('Cámara'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.pump(const Duration(milliseconds: 420));
+    await tester.tap(find.byTooltip('Cerrar herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(find.byTooltip('Desarrollador'), findsNothing);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.tapAt(const Offset(300, 450));
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(find.byTooltip('Cámara'), findsNothing);
+    expect(find.byTooltip('Desarrollador'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Atrás cierra el menú completo antes de navegar', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(tester);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.tap(find.byTooltip('Cámara'));
+    await tester.pump(const Duration(milliseconds: 420));
+
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byTooltip('Herramientas'), findsOneWidget);
+    expect(find.byTooltip('Cámara'), findsNothing);
+    expect(find.byTooltip('Reiniciar cámara'), findsNothing);
+    expect(find.byType(ViewerScreen), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(find.byTooltip('Cámara'), findsNothing);
+    expect(find.byType(ViewerScreen), findsOneWidget);
+  });
+
+  testWidgets('diagnóstico es de solo lectura y copia todas las secciones', (
+    WidgetTester tester,
+  ) async {
+    String? copiedText;
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (
+      MethodCall call,
+    ) async {
+      if (call.method == 'Clipboard.setData' &&
+          call.arguments is Map<Object?, Object?>) {
+        copiedText =
+            (call.arguments! as Map<Object?, Object?>)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await _pumpViewer(tester);
+    await tester.tap(find.byTooltip('Diagnóstico'));
+    await tester.pump();
+
+    expect(find.text('Motor'), findsOneWidget);
+    expect(find.text('Escena'), findsOneWidget);
+    expect(find.text('Cámara'), findsOneWidget);
+    expect(find.text('Rendimiento'), findsOneWidget);
+    expect(find.text('Fondo magenta'), findsNothing);
+    expect(find.text('Medir píxeles'), findsNothing);
+    expect(find.byType(OutlinedButton), findsNothing);
+    expect(find.text('Filament'), findsNothing);
+    await tester.tap(find.text('Motor'));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Filament'), findsOneWidget);
+
+    await tester.tap(find.text('Copiar'));
+    await tester.pump();
+    await tester.pump();
+    expect(copiedText, contains('Filament: 1.81.2'));
+    expect(copiedText, contains('Escena'));
+    expect(copiedText, contains('Cámara'));
+    expect(copiedText, contains('Rendimiento'));
+    expect(find.text('Diagnóstico copiado'), findsOneWidget);
+  });
+
+  testWidgets('el diagnóstico actualiza solo mientras está abierto', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    int diagnosticReads() => calls
+        .where((String call) => call == 'getDiagnostics')
+        .length;
+    final int beforeOpen = diagnosticReads();
+    await tester.tap(find.byTooltip('Diagnóstico'));
+    await tester.pump();
+    expect(diagnosticReads(), greaterThan(beforeOpen));
+
+    await tester.pump(const Duration(milliseconds: 820));
+    final int whileOpen = diagnosticReads();
+    expect(whileOpen, greaterThan(beforeOpen + 1));
+
+    await tester.tap(find.byTooltip('Cerrar diagnóstico'));
+    await tester.pump();
+    final int afterClose = diagnosticReads();
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(diagnosticReads(), afterClose);
+  });
+
+  testWidgets('toque simple oculta controles sin reconstruir Texture', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(tester);
+
+    final Element texture = tester.element(find.byType(Texture));
+    await tester.tapAt(const Offset(206, 460));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 220));
+
+    expect(find.byTooltip('Diagnóstico'), findsNothing);
+    expect(find.byTooltip('Herramientas'), findsNothing);
+    expect(tester.element(find.byType(Texture)), same(texture));
+
+    await tester.tapAt(const Offset(206, 460));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byTooltip('Diagnóstico'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tocar un círculo del menú no envía gestos de cámara', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.tap(find.byTooltip('Cámara'));
+    await tester.pump(const Duration(milliseconds: 420));
+    await tester.tap(find.byTooltip('Auto-giro'));
+    await tester.pump();
+
+    expect(calls, isNot(contains('cameraTouchDown')));
+    expect(calls, isNot(contains('cameraTouchUp')));
+    expect(calls, isNot(contains('cameraFling')));
+    expect(calls, isNot(contains('cameraGesture')));
+    expect(calls, isNot(contains('resetCamera')));
+  });
+
+  testWidgets('los fallos de herramientas aparecen en pantalla', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(tester, failingMethod: 'measurePixels');
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.pump(const Duration(milliseconds: 420));
+    await tester.tap(find.byTooltip('Medir píxeles'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.textContaining('engine_error'), findsOneWidget);
+  });
+
+  for (final (String label, Size size) in <(String, Size)>[
+    ('320x568', const Size(320, 568)),
+    ('apaisado', const Size(915, 412)),
+  ]) {
+    testWidgets('sin overflow en $label con textScaler 1.3', (
+      WidgetTester tester,
+    ) async {
+      await _pumpViewer(tester, size: size, textScale: 1.3);
+
+      expect(
+        tester.getTopLeft(find.byTooltip('Atrás')).dy,
+        greaterThanOrEqualTo(48),
+      );
+      expect(
+        tester.getBottomLeft(find.byTooltip('Herramientas')).dy,
+        lessThanOrEqualTo(size.height - 48 + 0.5),
+      );
+
+      await tester.tap(find.byTooltip('Herramientas'));
+      await tester.pump(const Duration(milliseconds: 240));
+      await tester.tap(find.byTooltip('Desarrollador'));
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byTooltip('Diagnóstico'));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
