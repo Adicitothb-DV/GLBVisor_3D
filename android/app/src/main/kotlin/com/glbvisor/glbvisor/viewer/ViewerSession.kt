@@ -166,6 +166,7 @@ internal class ViewerSession(
         widthPx: Int,
         heightPx: Int,
         clearColorArgb: Int,
+        backgroundMode: String,
         msaaEnabled: Boolean,
         result: MethodChannel.Result,
     ) {
@@ -207,6 +208,7 @@ internal class ViewerSession(
                     widthPx = widthPx,
                     heightPx = heightPx,
                     clearColorArgb = clearColorArgb,
+                    backgroundMode = backgroundMode,
                     msaaRequested = msaaEnabled,
                 )
                 renderer = rendererInstance
@@ -408,6 +410,71 @@ internal class ViewerSession(
         }
         renderHandler.post { renderer?.setClearColor(argb) }
         result.success(null)
+    }
+
+    fun setBackgroundMode(mode: String, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { active ->
+            check(active.setBackgroundMode(mode)) { "Modo de fondo desconocido: $mode" }
+        }
+    }
+
+    fun cameraTouchDown(result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.cameraTouchDown() }
+    }
+
+    fun cameraTouchUp(result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.cameraTouchUp() }
+    }
+
+    fun cameraGesture(
+        orbitDx: Float,
+        orbitDy: Float,
+        panDx: Float,
+        panDy: Float,
+        zoomFactor: Float,
+        result: MethodChannel.Result,
+    ) {
+        dispatchRendererCommand(result) {
+            it.cameraGesture(orbitDx, orbitDy, panDx, panDy, zoomFactor)
+        }
+    }
+
+    fun cameraFling(vx: Float, vy: Float, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.cameraFling(vx, vy) }
+    }
+
+    fun resetCamera(animated: Boolean, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.resetCamera(animated) }
+    }
+
+    private fun dispatchRendererCommand(
+        result: MethodChannel.Result,
+        action: (FilamentRenderer) -> Unit,
+    ) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        val active = renderer
+        if (active == null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor no esta creado.", null)
+            return
+        }
+        renderHandler.post {
+            try {
+                action(active)
+                mainHandler.post { result.success(null) }
+            } catch (error: Throwable) {
+                val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.ENGINE_ERROR,
+                        "Error al controlar el visor: $message",
+                        null,
+                    )
+                }
+            }
+        }
     }
 
     /** Pide la medicion de pixeles del proximo frame. */

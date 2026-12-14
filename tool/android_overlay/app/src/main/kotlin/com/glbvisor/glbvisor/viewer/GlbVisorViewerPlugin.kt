@@ -207,6 +207,12 @@ class GlbVisorViewerPlugin :
             "loadModelUri" -> loadModelUri(call, result)
             "setAutoRotate" -> setAutoRotate(call, result)
             "setClearColor" -> setClearColor(call, result)
+            "setBackgroundMode" -> setBackgroundMode(call, result)
+            "cameraGesture" -> cameraGesture(call, result)
+            "cameraFling" -> cameraFling(call, result)
+            "cameraTouchDown" -> cameraTouchDown(result)
+            "cameraTouchUp" -> cameraTouchUp(result)
+            "resetCamera" -> resetCamera(call, result)
             "setTextureSource" -> setTextureSource(call, result)
             "measurePixels" -> measurePixels(result)
             "probeToggle" -> probeToggle(call, result)
@@ -392,8 +398,21 @@ class GlbVisorViewerPlugin :
                 ?: return invalid(result, "msaa", "true o false", msaaValue)
         }
 
+        val modeValue = call.argument<Any?>("backgroundMode")
+        val backgroundMode = if (modeValue == null) {
+            ViewerBackground.TRANSPARENT
+        } else {
+            ChannelArgs.text(modeValue)
+                ?: return invalid(result, "backgroundMode", "\"transparent\" o \"solid\"", modeValue)
+        }
+        if (backgroundMode != ViewerBackground.TRANSPARENT &&
+            backgroundMode != ViewerBackground.SOLID
+        ) {
+            return invalid(result, "backgroundMode", "\"transparent\" o \"solid\"", modeValue)
+        }
+
         val active = session ?: ViewerSession(currentContext, registry).also { session = it }
-        active.create(width, height, clearColor, msaa, result)
+        active.create(width, height, clearColor, backgroundMode, msaa, result)
     }
 
     private fun resize(call: MethodCall, result: MethodChannel.Result) {
@@ -453,6 +472,67 @@ class GlbVisorViewerPlugin :
 
         val active = session ?: return notReady(result)
         active.setClearColor(argb, result)
+    }
+
+    private fun setBackgroundMode(call: MethodCall, result: MethodChannel.Result) {
+        val modeValue = call.argument<Any?>("mode")
+        val mode = ChannelArgs.text(modeValue)
+            ?: return invalid(result, "mode", "\"transparent\" o \"solid\"", modeValue)
+        if (mode != ViewerBackground.TRANSPARENT && mode != ViewerBackground.SOLID) {
+            return invalid(result, "mode", "\"transparent\" o \"solid\"", modeValue)
+        }
+        val active = session ?: return notReady(result)
+        active.setBackgroundMode(mode, result)
+    }
+
+    private fun cameraGesture(call: MethodCall, result: MethodChannel.Result) {
+        val orbitDx = cameraNumber(call, result, "orbitDx", -16_384.0, 16_384.0) ?: return
+        val orbitDy = cameraNumber(call, result, "orbitDy", -16_384.0, 16_384.0) ?: return
+        val panDx = cameraNumber(call, result, "panDx", -16_384.0, 16_384.0) ?: return
+        val panDy = cameraNumber(call, result, "panDy", -16_384.0, 16_384.0) ?: return
+        val zoomFactor = cameraNumber(call, result, "zoomFactor", 0.01, 100.0) ?: return
+        val active = session ?: return notReady(result)
+        active.cameraGesture(orbitDx, orbitDy, panDx, panDy, zoomFactor, result)
+    }
+
+    private fun cameraFling(call: MethodCall, result: MethodChannel.Result) {
+        val vx = cameraNumber(call, result, "vx", -1_000_000.0, 1_000_000.0) ?: return
+        val vy = cameraNumber(call, result, "vy", -1_000_000.0, 1_000_000.0) ?: return
+        val active = session ?: return notReady(result)
+        active.cameraFling(vx, vy, result)
+    }
+
+    private fun cameraTouchDown(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.cameraTouchDown(result)
+    }
+
+    private fun cameraTouchUp(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.cameraTouchUp(result)
+    }
+
+    private fun resetCamera(call: MethodCall, result: MethodChannel.Result) {
+        val animatedValue = call.argument<Any?>("animated")
+        val animated = ChannelArgs.flag(animatedValue)
+            ?: return invalid(result, "animated", "true o false", animatedValue)
+        val active = session ?: return notReady(result)
+        active.resetCamera(animated, result)
+    }
+
+    private fun cameraNumber(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        name: String,
+        minimum: Double,
+        maximum: Double,
+    ): Float? {
+        val value = call.argument<Any?>(name)
+        return ChannelArgs.decimal(value, minimum, maximum)
+            ?: run {
+                invalid(result, name, "un Number finito entre $minimum y $maximum", value)
+                null
+            }
     }
 
     private fun setTextureSource(call: MethodCall, result: MethodChannel.Result) {

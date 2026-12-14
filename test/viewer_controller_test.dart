@@ -15,6 +15,8 @@ class _FakeChannel extends FilamentChannel {
   final List<String> calls = <String>[];
   int? lastCreateClearColor;
   bool? lastAutoRotate;
+  final List<String> cameraCalls = <String>[];
+  String? lastBackgroundMode;
 
   /// Si no es null, loadModelUri espera este Future antes de responder.
   Completer<void>? loadGate;
@@ -35,10 +37,12 @@ class _FakeChannel extends FilamentChannel {
     required int widthPx,
     required int heightPx,
     required int clearColorArgb,
+    String backgroundMode = 'transparent',
     bool msaa = true,
   }) async {
     calls.add('createViewer');
     lastCreateClearColor = clearColorArgb;
+    lastBackgroundMode = backgroundMode;
     if (createError != null) throw createError!;
     return 7;
   }
@@ -62,6 +66,45 @@ class _FakeChannel extends FilamentChannel {
   @override
   Future<void> setClearColor(int argb) async {
     calls.add('setClearColor');
+  }
+
+  @override
+  Future<void> setBackgroundMode(String mode) async {
+    calls.add('setBackgroundMode:$mode');
+    lastBackgroundMode = mode;
+  }
+
+  @override
+  Future<void> cameraGesture({
+    required double orbitDx,
+    required double orbitDy,
+    required double panDx,
+    required double panDy,
+    required double zoomFactor,
+  }) async {
+    cameraCalls.add(
+      'gesture:$orbitDx,$orbitDy,$panDx,$panDy,$zoomFactor',
+    );
+  }
+
+  @override
+  Future<void> cameraFling({required double vx, required double vy}) async {
+    cameraCalls.add('fling:$vx,$vy');
+  }
+
+  @override
+  Future<void> cameraTouchDown() async {
+    cameraCalls.add('down');
+  }
+
+  @override
+  Future<void> cameraTouchUp() async {
+    cameraCalls.add('up');
+  }
+
+  @override
+  Future<void> resetCamera({required bool animated}) async {
+    cameraCalls.add('reset:$animated');
   }
 
   @override

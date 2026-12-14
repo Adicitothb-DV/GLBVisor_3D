@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../viewer_controller.dart';
+import 'camera_gesture_detector.dart';
 
 /// Muestra la textura nativa de Filament y le envia el tamano en pixeles fisicos.
 class FilamentView extends StatefulWidget {
@@ -63,12 +64,19 @@ class _FilamentViewState extends State<FilamentView> {
   Widget build(BuildContext context) {
     final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
     final BorderRadius radius = BorderRadius.circular(widget.borderRadius);
-    final Color background = _lastColor ?? AppColors.light.background;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
 
     return ClipRRect(
       borderRadius: radius,
-      child: ColoredBox(
-        color: background,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: palette.canvasGradient,
+          ),
+        ),
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
             final int width = math.max(
@@ -89,9 +97,12 @@ class _FilamentViewState extends State<FilamentView> {
                   return const SizedBox.expand();
                 }
                 return SizedBox.expand(
-                  child: Texture(
-                    textureId: textureId,
-                    filterQuality: FilterQuality.low,
+                  child: CameraGestureDetector(
+                    controller: widget.controller,
+                    child: Texture(
+                      textureId: textureId,
+                      filterQuality: FilterQuality.low,
+                    ),
                   ),
                 );
               },
@@ -127,6 +138,7 @@ class _FilamentViewState extends State<FilamentView> {
       widthPx: width,
       heightPx: height,
       clearColor: _lastColor ?? AppColors.light.background,
+      backgroundMode: widget.controller.backgroundMode,
       msaa: widget.msaaEnabled,
     );
     if (!mounted) return;

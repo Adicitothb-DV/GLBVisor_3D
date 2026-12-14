@@ -23,6 +23,7 @@ class ViewerController extends ChangeNotifier {
   String? _errorCode;
   String? _errorMessage;
   bool _autoRotate = false;
+  String _backgroundMode = 'transparent';
   bool _disposed = false;
   int? _widthPx;
   int? _heightPx;
@@ -42,6 +43,7 @@ class ViewerController extends ChangeNotifier {
   String? get errorCode => _errorCode;
   String? get errorMessage => _errorMessage;
   bool get autoRotate => _autoRotate;
+  String get backgroundMode => _backgroundMode;
   ViewerDiagnostics? get diagnostics => _diagnostics;
 
   ViewerSource? get source => _source;
@@ -60,6 +62,7 @@ class ViewerController extends ChangeNotifier {
     required int widthPx,
     required int heightPx,
     required Color clearColor,
+    String backgroundMode = 'transparent',
     bool msaa = true,
   }) async {
     if (_disposed) return;
@@ -82,6 +85,7 @@ class ViewerController extends ChangeNotifier {
         widthPx: widthPx,
         heightPx: heightPx,
         clearColorArgb: clearColor.toARGB32(),
+        backgroundMode: backgroundMode,
         msaa: msaa,
       );
       if (_disposed) return;
@@ -230,6 +234,61 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
+  Future<bool> setBackgroundMode(String mode) async {
+    if (_disposed || !hasViewer) return false;
+    if (mode != 'transparent' && mode != 'solid') return false;
+    try {
+      await _channel.setBackgroundMode(mode);
+      if (_disposed) return false;
+      await refreshDiagnostics();
+      _backgroundMode = _diagnostics?.backgroundMode ?? mode;
+      return true;
+    } on FilamentException catch (error) {
+      _fail(error);
+      return false;
+    }
+  }
+
+  Future<void> cameraTouchDown() =>
+      _cameraAction(_channel.cameraTouchDown);
+
+  Future<void> cameraTouchUp() => _cameraAction(_channel.cameraTouchUp);
+
+  Future<void> cameraGesture({
+    required double orbitDx,
+    required double orbitDy,
+    required double panDx,
+    required double panDy,
+    required double zoomFactor,
+  }) {
+    return _cameraAction(
+      () => _channel.cameraGesture(
+        orbitDx: orbitDx,
+        orbitDy: orbitDy,
+        panDx: panDx,
+        panDy: panDy,
+        zoomFactor: zoomFactor,
+      ),
+    );
+  }
+
+  Future<void> cameraFling({required double vx, required double vy}) {
+    return _cameraAction(() => _channel.cameraFling(vx: vx, vy: vy));
+  }
+
+  Future<void> resetCamera({required bool animated}) {
+    return _cameraAction(() => _channel.resetCamera(animated: animated));
+  }
+
+  Future<void> _cameraAction(Future<void> Function() action) async {
+    if (_disposed || !hasViewer) return;
+    try {
+      await action();
+    } on FilamentException catch (error) {
+      _fail(error);
+    }
+  }
+
   /// Lee el estado interno del visor para el panel de diagnostico temporal.
   Future<void> refreshDiagnostics() async {
     // Tambien se permite tras un error de carga: el engine sigue vivo.
@@ -238,6 +297,7 @@ class ViewerController extends ChangeNotifier {
       final ViewerDiagnostics snapshot = await _channel.getDiagnostics();
       if (_disposed) return;
       _diagnostics = snapshot;
+      _backgroundMode = snapshot.backgroundMode;
       _notify();
     } on FilamentException {
       // El panel es informativo: un fallo al leerlo no debe tapar la vista.

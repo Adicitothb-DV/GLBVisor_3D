@@ -44,6 +44,13 @@ internal data class ViewerStats(
     val iblIntensity: Float,
     val iblError: String?,
     val pixels: PixelProbe.Result?,
+    val backgroundMode: String,
+    val backgroundRequestedMode: String,
+    val backgroundFallbackReason: String?,
+    val backgroundReadHex: String,
+    val backgroundReadAlpha: Int,
+    val cameraInputEventsPerSecond: Int,
+    val gestureFramesPerSecond: Int,
 ) {
     companion object {
         /** Debe coincidir con FILAMENT_VERSION de tool/apply_android_overlay.py. */
@@ -97,6 +104,13 @@ internal data class ViewerStats(
         "pixelAverageHex" to (pixels?.averageHex ?: "—"),
         "pixelBackgroundHex" to (pixels?.backgroundHex ?: "—"),
         "pixelError" to pixels?.error,
+        "backgroundMode" to backgroundMode,
+        "backgroundRequestedMode" to backgroundRequestedMode,
+        "backgroundFallbackReason" to backgroundFallbackReason,
+        "backgroundReadHex" to backgroundReadHex,
+        "backgroundReadAlpha" to backgroundReadAlpha,
+        "cameraInputEventsPerSecond" to cameraInputEventsPerSecond,
+        "gestureFramesPerSecond" to gestureFramesPerSecond,
     )
 }
 

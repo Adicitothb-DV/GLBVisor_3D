@@ -35,6 +35,15 @@ internal object ChannelArgs {
 
     fun flag(value: Any?): Boolean? = value as? Boolean
 
+    /** Finite numeric argument inside an inclusive range. */
+    fun decimal(value: Any?, minimum: Double, maximum: Double): Float? {
+        val number = value as? Number ?: return null
+        val decimal = number.toDouble()
+        if (!decimal.isFinite() || decimal < minimum || decimal > maximum) return null
+        val result = decimal.toFloat()
+        return result.takeIf { it.isFinite() }
+    }
+
     fun text(value: Any?): String? = (value as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
     /** Descripcion corta del valor recibido, para el mensaje de error. */

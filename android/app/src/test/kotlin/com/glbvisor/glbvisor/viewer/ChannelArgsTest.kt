@@ -80,4 +80,13 @@ class ChannelArgsTest {
         assertEquals("null", ChannelArgs.describe(null))
         assertTrue(ChannelArgs.describe("x").startsWith("String("))
     }
+
+    @Test
+    fun decimalRechazaValoresNoNumericosNoFinitosYFueraDeRango() {
+        assertEquals(0.35f, ChannelArgs.decimal(0.35, -1.0, 1.0)!!, 0f)
+        assertNull(ChannelArgs.decimal("0.35", -1.0, 1.0))
+        assertNull(ChannelArgs.decimal(Double.NaN, -1.0, 1.0))
+        assertNull(ChannelArgs.decimal(Double.POSITIVE_INFINITY, -1.0, 1.0))
+        assertNull(ChannelArgs.decimal(2.0, -1.0, 1.0))
+    }
 }

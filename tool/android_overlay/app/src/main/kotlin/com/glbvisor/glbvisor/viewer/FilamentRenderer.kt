@@ -17,7 +17,9 @@ import com.google.android.filament.Viewport
 import com.google.android.filament.utils.KTX1Loader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.ArrayDeque
 import kotlin.math.cos
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
@@ -41,6 +43,7 @@ internal class FilamentRenderer(
     widthPx: Int,
     heightPx: Int,
     clearColorArgb: Int,
+    backgroundMode: String,
     msaaRequested: Boolean,
 ) {
     companion object {
@@ -49,9 +52,12 @@ internal class FilamentRenderer(
         private const val FOV_DEGREES = 45.0
         private const val MODEL_RADIUS = 1f
         private const val AUTO_ROTATE_RAD_PER_SECOND = 0.18f
-        private const val CAMERA_ELEVATION_RAD = 0.20f
+        private const val AUTO_ROTATE_DEGREES_PER_SECOND = 10.31324f
         private const val IBL_INTENSITY = 22000f
         private const val SUN_INTENSITY = 40000f
+        private const val AUTO_ROTATE_RESUME_DELAY_NANOS = 2_000_000_000L
+        private const val DIAGNOSTIC_WINDOW_NANOS = 1_000_000_000L
+        private const val TRANSPARENT_ALPHA_THRESHOLD = 8
 
         /** Nombres de las pruebas de aislamiento que llegan desde Dart. */
         const val PROBE_CULLING = "culling"
@@ -107,14 +113,25 @@ internal class FilamentRenderer(
     private var height = max(1, heightPx)
     private var clearColor = clearColorArgb
     private val clearRgb = IntArray(3)
+    private var requestedBackgroundMode = backgroundMode
+    private var activeBackgroundMode = backgroundMode
+    private var backgroundFallbackReason: String? = null
+    private var backgroundReadHex = "—"
+    private var backgroundReadAlpha = -1
+    private var backgroundCheckPending = backgroundMode == ViewerBackground.TRANSPARENT
+    private var transparentBeginFrameFailures = 0
     private var destroyed = false
 
     private var frameScheduled = false
     private var dirty = true
     private var autoRotate = false
-    private var orbitRadians = 0f
     private var lastFrameNanos = 0L
+    private var autoRotatePausedUntilNanos = 0L
+    private var cameraGestureActive = false
+    private var activeSurface: Surface? = null
     private var loadListener: LoadListener? = null
+    private val cameraInputTimes = ArrayDeque<Long>()
+    private val gestureFrameTimes = ArrayDeque<Long>()
 
     private var frames = 0L
     private var beginFrameTrue = 0L
@@ -137,7 +154,17 @@ internal class FilamentRenderer(
     private var farPlane = 0f
     private var aspect = 1.0
     private val eye = FloatArray(3)
-    private val target = floatArrayOf(0f, 0f, 0f)
+    private val target = FloatArray(3)
+    private val cameraController = CameraController(
+        framingDistance = ViewerFraming.cameraDistance(
+            MODEL_RADIUS,
+            FOV_DEGREES,
+            width.toDouble() / height,
+        ),
+        viewportHeight = height,
+        fovDegrees = FOV_DEGREES,
+        modelRadius = MODEL_RADIUS,
+    )
 
     /** Medicion de pixeles: pedida por boton, se ejecuta una sola vez. */
     private var measurePending = false
@@ -149,22 +176,20 @@ internal class FilamentRenderer(
 
     init {
         updateClearRgb(clearColorArgb)
-        renderer.clearOptions = Renderer.ClearOptions().apply {
-            clear = true
-            setClearColor(clearColorArgb)
-        }
         configureView(msaaRequested)
+        configureBackground(activeBackgroundMode)
         configureLight()
         loadEnvironment()
         updateProjection()
-        applyCameraOrbit()
+        applyCameraPose()
     }
 
     /** Crea el primer SwapChain; el constructor no lo hace para fallar antes si el engine no arranca. */
     fun attachSurface(surface: Surface) {
+        activeSurface = surface
         swapChain?.let { engine.destroySwapChain(it) }
         swapChain = try {
-            engine.createSwapChain(surface)
+            createSwapChain(surface)
         } catch (error: Throwable) {
             lastError = "SwapChain: ${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}"
             Log.e(TAG, "No se pudo crear el SwapChain", error)
@@ -176,6 +201,7 @@ internal class FilamentRenderer(
     fun onSurfaceDestroyed() {
         choreographer.removeFrameCallback(frameCallback)
         frameScheduled = false
+        activeSurface = null
         swapChain?.let { engine.destroySwapChain(it) }
         swapChain = null
     }
@@ -197,17 +223,75 @@ internal class FilamentRenderer(
     fun setClearColor(argb: Int) {
         clearColor = argb
         updateClearRgb(argb)
-        renderer.clearOptions = Renderer.ClearOptions().apply {
-            clear = true
-            setClearColor(argb)
-        }
+        configureBackground(activeBackgroundMode)
+        backgroundCheckPending = true
         requestRender()
+    }
+
+    fun setBackgroundMode(mode: String): Boolean {
+        if (mode != ViewerBackground.TRANSPARENT && mode != ViewerBackground.SOLID) return false
+        requestedBackgroundMode = mode
+        activeBackgroundMode = mode
+        backgroundFallbackReason = null
+        backgroundCheckPending = mode == ViewerBackground.TRANSPARENT
+        configureBackground(activeBackgroundMode)
+        activeSurface?.let(::attachSurface) ?: requestRender()
+        return true
     }
 
     fun setAutoRotate(enabled: Boolean) {
         if (autoRotate == enabled) return
         autoRotate = enabled
         lastFrameNanos = 0L
+        requestRender()
+    }
+
+    fun cameraTouchDown() {
+        recordCameraInput()
+        cameraGestureActive = true
+        cameraController.cancelMotion()
+        pauseAutoRotate()
+        applyCameraPose()
+        requestRender()
+    }
+
+    fun cameraTouchUp() {
+        recordCameraInput()
+        cameraGestureActive = false
+        pauseAutoRotate()
+        requestRender()
+    }
+
+    fun cameraGesture(
+        orbitDx: Float,
+        orbitDy: Float,
+        panDx: Float,
+        panDy: Float,
+        zoomFactor: Float,
+    ) {
+        recordCameraInput()
+        pauseAutoRotate()
+        if (orbitDx != 0f || orbitDy != 0f) cameraController.onOrbit(orbitDx, orbitDy)
+        if (panDx != 0f || panDy != 0f) cameraController.onPan(panDx, panDy)
+        if (zoomFactor != 1f) cameraController.onZoom(zoomFactor)
+        applyCameraPose()
+        requestRender()
+    }
+
+    fun cameraFling(vx: Float, vy: Float) {
+        recordCameraInput()
+        cameraGestureActive = false
+        pauseAutoRotate()
+        cameraController.fling(vx, vy)
+        requestRender()
+    }
+
+    fun resetCamera(animated: Boolean) {
+        recordCameraInput()
+        cameraGestureActive = false
+        pauseAutoRotate()
+        cameraController.reset(animated)
+        applyCameraPose()
         requestRender()
     }
 
@@ -337,6 +421,13 @@ internal class FilamentRenderer(
             iblIntensity = iblIntensity,
             iblError = iblError,
             pixels = pixelResult,
+            backgroundMode = activeBackgroundMode,
+            backgroundRequestedMode = requestedBackgroundMode,
+            backgroundFallbackReason = backgroundFallbackReason,
+            backgroundReadHex = backgroundReadHex,
+            backgroundReadAlpha = backgroundReadAlpha,
+            cameraInputEventsPerSecond = eventsPerSecond(cameraInputTimes),
+            gestureFramesPerSecond = eventsPerSecond(gestureFrameTimes),
         )
     }
 
@@ -352,17 +443,37 @@ internal class FilamentRenderer(
 
         tickModelLoad()
 
-        // Hay que dibujar al menos un frame justo despues de cargar: si el
-        // modelo termina de cargar y no se marca dirty, nunca se ve.
+        val deltaNanos = if (lastFrameNanos == 0L || frameTimeNanos <= lastFrameNanos) {
+            0L
+        } else {
+            frameTimeNanos - lastFrameNanos
+        }
+        lastFrameNanos = frameTimeNanos
+        val rotateNow = autoRotate && !cameraGestureActive &&
+            !cameraController.isAnimating && frameTimeNanos >= autoRotatePausedUntilNanos
+        if (rotateNow && deltaNanos > 0L) {
+            cameraController.rotateBy(
+                AUTO_ROTATE_DEGREES_PER_SECOND * deltaNanos / 1_000_000_000f,
+            )
+        }
+        val cameraWasAnimating = cameraController.isAnimating
+        val cameraAnimating = cameraController.update(deltaNanos)
+        val cameraChanged = rotateNow || cameraWasAnimating
+        if (cameraChanged) applyCameraPose()
+
         val sc = swapChain
-        if (sc != null && (dirty || autoRotate || modelLoader.isLoading)) {
-            updateOrbit(frameTimeNanos)
-            draw(sc, frameTimeNanos)
+        if (sc != null && (dirty || cameraChanged || cameraAnimating || modelLoader.isLoading)) {
+            val isGestureFrame = cameraGestureActive || cameraWasAnimating
             dirty = false
+            if (draw(sc, frameTimeNanos) && isGestureFrame) {
+                addTimestamp(gestureFrameTimes, frameTimeNanos)
+            }
         }
 
-        if (autoRotate || modelLoader.isLoading) {
+        if (cameraController.isAnimating || modelLoader.isLoading || rotateNow) {
             scheduleFrame()
+        } else if (autoRotate && frameTimeNanos < autoRotatePausedUntilNanos) {
+            scheduleFrameDelayed(autoRotatePausedUntilNanos - frameTimeNanos)
         }
     }
 
@@ -374,9 +485,8 @@ internal class FilamentRenderer(
                 loadListener = null
                 modelLoaded = true
                 lastError = null
-                orbitRadians = 0f
                 lastFrameNanos = 0L
-                applyCameraOrbit()
+                applyCameraPose()
                 // El modelo ya esta en la escena: fuerza un frame nuevo.
                 requestRender()
                 listener?.onReady()
@@ -409,7 +519,7 @@ internal class FilamentRenderer(
         }
     }
 
-    private fun draw(swapChain: SwapChain, frameTimeNanos: Long) {
+    private fun draw(swapChain: SwapChain, frameTimeNanos: Long): Boolean {
         val started = try {
             renderer.beginFrame(swapChain, frameTimeNanos)
         } catch (error: Throwable) {
@@ -420,11 +530,25 @@ internal class FilamentRenderer(
         }
         if (!started) {
             beginFrameFalse++
-            return
+            if (activeBackgroundMode == ViewerBackground.TRANSPARENT) {
+                transparentBeginFrameFailures++
+                if (transparentBeginFrameFailures >= 3) {
+                    fallbackToSolid(
+                        "beginFrame fallo $transparentBeginFrameFailures veces con alfa.",
+                        recreateSwapChain = true,
+                    )
+                }
+            }
+            return false
         }
+        transparentBeginFrameFailures = 0
         beginFrameTrue++
         try {
             renderer.render(view)
+            if (backgroundCheckPending) {
+                backgroundCheckPending = false
+                verifyBackgroundPixel()
+            }
             // La lectura solo es valida entre beginFrame y endFrame.
             if (measurePending) {
                 measurePending = false
@@ -440,6 +564,7 @@ internal class FilamentRenderer(
                 Log.w(TAG, "endFrame fallo", error)
             }
         }
+        return true
     }
 
     /**
@@ -471,6 +596,7 @@ internal class FilamentRenderer(
             buffer.rewind()
             val bytes = ByteArray(size)
             buffer.get(bytes)
+            updateBackgroundRead(bytes, probeWidth, probeHeight)
             pixelResult = PixelProbe.analyze(bytes, probeWidth, probeHeight, clearRgb)
         } catch (error: Throwable) {
             pixelResult = PixelProbe.Result(
@@ -478,31 +604,28 @@ internal class FilamentRenderer(
                 different = 0,
                 centerHex = "—",
                 averageHex = "—",
-                backgroundHex = PixelProbe.hex(clearRgb[0], clearRgb[1], clearRgb[2]),
+                backgroundHex = backgroundReadHex,
                 error = "${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}",
             )
             Log.w(TAG, "readPixels fallo", error)
         }
     }
 
-    private fun updateOrbit(frameTimeNanos: Long) {
-        if (!autoRotate) return
-        val last = lastFrameNanos
-        if (last != 0L) {
-            val deltaSeconds = (frameTimeNanos - last) / 1_000_000_000.0
-            if (deltaSeconds > 0.0 && deltaSeconds < 0.25) {
-                orbitRadians = (orbitRadians + deltaSeconds.toFloat() * AUTO_ROTATE_RAD_PER_SECOND) % (2f * Math.PI.toFloat())
-            }
-        }
-        lastFrameNanos = frameTimeNanos
-        applyCameraOrbit()
-    }
-
-    private fun applyCameraOrbit() {
-        val horizontal = cameraDistance * cos(CAMERA_ELEVATION_RAD).toDouble()
-        eye[0] = (sin(orbitRadians.toDouble()) * horizontal).toFloat()
-        eye[1] = (sin(CAMERA_ELEVATION_RAD.toDouble()) * cameraDistance).toFloat()
-        eye[2] = (cos(orbitRadians.toDouble()) * horizontal).toFloat()
+    private fun applyCameraPose() {
+        val pose = cameraController.pose
+        val yaw = Math.toRadians(pose.yawDegrees.toDouble())
+        val pitch = Math.toRadians(pose.pitchDegrees.toDouble())
+        val horizontal = pose.distance * cos(pitch)
+        eye[0] = (pose.targetX + sin(yaw) * horizontal).toFloat()
+        eye[1] = (pose.targetY + sin(pitch) * pose.distance).toFloat()
+        eye[2] = (pose.targetZ + cos(yaw) * horizontal).toFloat()
+        target[0] = pose.targetX
+        target[1] = pose.targetY
+        target[2] = pose.targetZ
+        cameraDistance = pose.distance
+        nearPlane = ViewerFraming.nearPlane(cameraDistance, MODEL_RADIUS)
+        farPlane = ViewerFraming.farPlane(cameraDistance, MODEL_RADIUS)
+        camera.setProjection(FOV_DEGREES, aspect, nearPlane.toDouble(), farPlane.toDouble())
         camera.lookAt(
             eye[0].toDouble(), eye[1].toDouble(), eye[2].toDouble(),
             target[0].toDouble(), target[1].toDouble(), target[2].toDouble(),
@@ -515,10 +638,9 @@ internal class FilamentRenderer(
         aspect = width.toDouble() / height.toDouble()
         // La distancia depende del aspect: en una pantalla alta el modelo
         // puede cortarse por los lados si solo se usa el campo vertical.
-        cameraDistance = ViewerFraming.cameraDistance(MODEL_RADIUS, FOV_DEGREES, aspect)
-        nearPlane = ViewerFraming.nearPlane(cameraDistance, MODEL_RADIUS)
-        farPlane = ViewerFraming.farPlane(cameraDistance, MODEL_RADIUS)
-        camera.setProjection(FOV_DEGREES, aspect, nearPlane.toDouble(), farPlane.toDouble())
+        val framingDistance = ViewerFraming.cameraDistance(MODEL_RADIUS, FOV_DEGREES, aspect)
+        cameraController.updateFraming(framingDistance, height)
+        applyCameraPose()
         // Sin viewport explicito Filament usa uno vacio en algunas versiones:
         // el frame saldria sin contenido. Se fija en cada creacion y resize.
         view.viewport = Viewport(0, 0, max(1, width), max(1, height))
@@ -527,8 +649,6 @@ internal class FilamentRenderer(
     private fun configureView(msaaRequested: Boolean) {
         view.camera = camera
         view.scene = scene
-        // El visor siempre tapa el fondo: sin mezcla con lo que hay detras.
-        view.blendMode = View.BlendMode.OPAQUE
         view.toneMapping = View.ToneMapping.ACES
         view.bloomOptions = View.BloomOptions().apply { enabled = false }
         view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply { enabled = false }
@@ -545,6 +665,131 @@ internal class FilamentRenderer(
         if (!msaaSupported) {
             view.antiAliasing = View.AntiAliasing.FXAA
         }
+    }
+
+    private fun configureBackground(mode: String) {
+        activeBackgroundMode = mode
+        val color = ViewerBackground.clearColor(clearColor, mode)
+        renderer.clearOptions = Renderer.ClearOptions().apply {
+            clear = true
+            setClearColor(color[0].toDouble(), color[1].toDouble(), color[2].toDouble(), color[3].toDouble())
+        }
+        view.blendMode = if (mode == ViewerBackground.TRANSPARENT) {
+            View.BlendMode.TRANSLUCENT
+        } else {
+            View.BlendMode.OPAQUE
+        }
+    }
+
+    private fun createSwapChain(surface: Surface): SwapChain {
+        if (activeBackgroundMode == ViewerBackground.TRANSPARENT) {
+            return try {
+                engine.createSwapChain(surface, SwapChain.CONFIG_TRANSPARENT)
+            } catch (error: Throwable) {
+                activeBackgroundMode = ViewerBackground.SOLID
+                backgroundFallbackReason =
+                    "SwapChain transparente no disponible: ${error.javaClass.simpleName}: " +
+                    (error.message ?: "sin mensaje")
+                configureBackground(activeBackgroundMode)
+                engine.createSwapChain(surface)
+            }
+        }
+        return engine.createSwapChain(surface)
+    }
+
+    private fun verifyBackgroundPixel() {
+        if (activeBackgroundMode != ViewerBackground.TRANSPARENT) return
+        val sample = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        try {
+            val descriptor = PixelBufferDescriptor(sample, Texture.Format.RGBA, Texture.Type.UBYTE)
+            descriptor.alignment = 1
+            renderer.readPixels(0, 0, 1, 1, descriptor)
+            sample.rewind()
+            val red = sample.get().toInt() and 0xFF
+            val green = sample.get().toInt() and 0xFF
+            val blue = sample.get().toInt() and 0xFF
+            val alpha = sample.get().toInt() and 0xFF
+            backgroundReadHex = String.format("#%02X%02X%02X", red, green, blue)
+            backgroundReadAlpha = alpha
+            if (alpha > TRANSPARENT_ALPHA_THRESHOLD) {
+                fallbackToSolid("Alfa leído en esquina $alpha/255.")
+            }
+        } catch (error: Throwable) {
+            fallbackToSolid(
+                "No se pudo verificar el alfa: ${error.javaClass.simpleName}: " +
+                (error.message ?: "sin mensaje")
+            )
+        }
+    }
+
+    private fun updateBackgroundRead(bytes: ByteArray, pixelWidth: Int, pixelHeight: Int) {
+        if (bytes.size < 4 || pixelWidth <= 0 || pixelHeight <= 0) return
+        val red = bytes[0].toInt() and 0xFF
+        val green = bytes[1].toInt() and 0xFF
+        val blue = bytes[2].toInt() and 0xFF
+        val alpha = bytes[3].toInt() and 0xFF
+        backgroundReadHex = String.format("#%02X%02X%02X", red, green, blue)
+        backgroundReadAlpha = alpha
+        clearRgb[0] = red
+        clearRgb[1] = green
+        clearRgb[2] = blue
+        if (activeBackgroundMode == ViewerBackground.TRANSPARENT &&
+            alpha > TRANSPARENT_ALPHA_THRESHOLD
+        ) {
+            fallbackToSolid("Alfa leído en esquina $alpha/255.")
+        }
+    }
+
+    private fun fallbackToSolid(reason: String, recreateSwapChain: Boolean = false) {
+        backgroundFallbackReason = "$reason Se usa fondo sólido."
+        activeBackgroundMode = ViewerBackground.SOLID
+        configureBackground(activeBackgroundMode)
+        if (recreateSwapChain) {
+            val surface = activeSurface
+            swapChain?.let { engine.destroySwapChain(it) }
+            swapChain = try {
+                surface?.let { engine.createSwapChain(it) }
+            } catch (error: Throwable) {
+                lastError = "SwapChain sólido: ${error.javaClass.simpleName}: " +
+                    (error.message ?: "sin mensaje")
+                Log.e(TAG, "No se pudo crear el SwapChain sólido", error)
+                null
+            }
+        }
+        requestRender()
+    }
+
+    private fun pauseAutoRotate() {
+        autoRotatePausedUntilNanos = System.nanoTime() + AUTO_ROTATE_RESUME_DELAY_NANOS
+    }
+
+    private fun recordCameraInput() {
+        addTimestamp(cameraInputTimes, System.nanoTime())
+    }
+
+    private fun addTimestamp(queue: ArrayDeque<Long>, timeNanos: Long) {
+        queue.addLast(timeNanos)
+        pruneTimestamps(queue, timeNanos)
+    }
+
+    private fun eventsPerSecond(queue: ArrayDeque<Long>): Int {
+        val now = System.nanoTime()
+        pruneTimestamps(queue, now)
+        return queue.size
+    }
+
+    private fun pruneTimestamps(queue: ArrayDeque<Long>, now: Long) {
+        val cutoff = now - DIAGNOSTIC_WINDOW_NANOS
+        while (queue.isNotEmpty() && queue.peekFirst() < cutoff) queue.removeFirst()
+    }
+
+    private fun scheduleFrameDelayed(delayNanos: Long) {
+        if (destroyed || frameScheduled) return
+        frameScheduled = true
+        choreographer.postFrameCallbackDelayed(
+            frameCallback,
+            max(1L, ceil(delayNanos / 1_000_000.0).toLong()),
+        )
     }
 
     private fun configureLight() {
@@ -636,14 +881,6 @@ internal class FilamentRenderer(
         engine.entityManager.destroy(cameraEntity)
         engine.entityManager.destroy(lightEntity)
         engine.destroy()
-    }
-
-    private fun Renderer.ClearOptions.setClearColor(argb: Int) {
-        val alpha = ((argb shr 24) and 0xFF) / 255.0
-        val red = srgbToLinear(((argb shr 16) and 0xFF) / 255.0)
-        val green = srgbToLinear(((argb shr 8) and 0xFF) / 255.0)
-        val blue = srgbToLinear((argb and 0xFF) / 255.0)
-        setClearColor(red, green, blue, alpha)
     }
 
     /** Guarda los bytes lineales del fondo, para comparar contra la lectura. */

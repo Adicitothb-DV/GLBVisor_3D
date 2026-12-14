@@ -1,0 +1,257 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../viewer_controller.dart';
+
+/// Converts pointer gestures to physical-pixel camera commands, batched by frame.
+class CameraGestureDetector extends StatefulWidget {
+  const CameraGestureDetector({
+    super.key,
+    required this.controller,
+    required this.child,
+  });
+
+  final ViewerController controller;
+  final Widget child;
+
+  @override
+  State<CameraGestureDetector> createState() => _CameraGestureDetectorState();
+}
+
+class _CameraGestureDetectorState extends State<CameraGestureDetector> {
+  final Map<int, Offset> _pointers = <int, Offset>{};
+  Offset _orbitDelta = Offset.zero;
+  Offset _panDelta = Offset.zero;
+  double _zoomFactor = 1;
+  Offset? _tapStart;
+  VelocityTracker? _velocityTracker;
+  int? _primaryPointer;
+  int? _frameCallbackId;
+  bool _frameScheduled = false;
+  bool _blockedBySystemInset = false;
+  bool _cancelled = false;
+  bool _gestureEnded = false;
+  bool _hadMultiplePointers = false;
+  bool _tapEligible = false;
+  VoidCallback? _pendingEndAction;
+
+  @override
+  void dispose() {
+    final int? callbackId = _frameCallbackId;
+    if (callbackId != null) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(callbackId);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onDoubleTap: () {
+          if (!_blockedBySystemInset) {
+            unawaited(widget.controller.resetCamera(animated: true));
+          }
+        },
+        child: widget.child,
+      ),
+    );
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (_pointers.isEmpty) {
+      final EdgeInsets insets = MediaQuery.systemGestureInsetsOf(context);
+      _blockedBySystemInset = event.position.dx < insets.left ||
+          event.position.dx > MediaQuery.sizeOf(context).width - insets.right ||
+          event.position.dy < insets.top ||
+          event.position.dy > MediaQuery.sizeOf(context).height - insets.bottom;
+      _cancelled = false;
+      _gestureEnded = false;
+      _hadMultiplePointers = false;
+      _tapEligible = true;
+      _tapStart = event.position;
+      _primaryPointer = event.pointer;
+      _velocityTracker = VelocityTracker.withKind(event.kind)
+        ..addPosition(event.timeStamp, event.position);
+      _resetPendingDeltas();
+      if (!_blockedBySystemInset) {
+        unawaited(widget.controller.cameraTouchDown());
+      }
+    } else {
+      _hadMultiplePointers = true;
+      _tapEligible = false;
+    }
+    _pointers[event.pointer] = event.position;
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    final Offset? previous = _pointers[event.pointer];
+    if (previous == null) return;
+    if ((event.position - (_tapStart ?? previous)).distance > kTouchSlop) {
+      _tapEligible = false;
+    }
+    if (_blockedBySystemInset || _cancelled) {
+      _pointers[event.pointer] = event.position;
+      return;
+    }
+
+    final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    if (_pointers.length == 1) {
+      _orbitDelta += (event.position - previous) * pixelRatio;
+    } else {
+      final List<Offset> before = _pointers.values.toList(growable: false);
+      final List<Offset> after = before
+          .map(
+            (Offset position) =>
+                position == previous ? event.position : position,
+          )
+          .toList(growable: false);
+      _panDelta += (_centroid(after) - _centroid(before)) * pixelRatio;
+      final double oldSpan = _span(before);
+      final double newSpan = _span(after);
+      if (oldSpan > 0 && newSpan > 0) {
+        _zoomFactor = (_zoomFactor * newSpan / oldSpan)
+            .clamp(0.01, 100.0)
+            .toDouble();
+      }
+    }
+    if (event.pointer == _primaryPointer) {
+      _velocityTracker?.addPosition(event.timeStamp, event.position);
+    }
+    _pointers[event.pointer] = event.position;
+    _scheduleFlush();
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    _finishPointer(event.pointer, cancelled: false);
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _finishPointer(event.pointer, cancelled: true);
+  }
+
+  void _finishPointer(int pointer, {required bool cancelled}) {
+    _pointers.remove(pointer);
+    _cancelled = _cancelled || cancelled;
+    if (_pointers.isNotEmpty) return;
+
+    if (_blockedBySystemInset) {
+      _clearGesture();
+      return;
+    }
+    if (_cancelled || _hadMultiplePointers) {
+      _finishWithoutFling();
+    } else if (_tapEligible) {
+      _finishWithFling(Offset.zero);
+    } else {
+      final Offset velocity =
+          _velocityTracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
+      final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
+      _finishWithFling(velocity * pixelRatio);
+    }
+  }
+
+  void _scheduleFlush({VoidCallback? after}) {
+    if (_frameScheduled) {
+      _pendingEndAction = after ?? _pendingEndAction;
+      return;
+    }
+    _frameScheduled = true;
+    _pendingEndAction = after;
+    _frameCallbackId = SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _frameScheduled = false;
+      _frameCallbackId = null;
+      final Offset orbit = _orbitDelta;
+      final Offset pan = _panDelta;
+      final double zoom = _zoomFactor;
+      _resetPendingDeltas();
+      if (orbit != Offset.zero || pan != Offset.zero || zoom != 1) {
+        unawaited(
+          widget.controller.cameraGesture(
+            orbitDx: orbit.dx,
+            orbitDy: orbit.dy,
+            panDx: pan.dx,
+            panDy: pan.dy,
+            zoomFactor: zoom,
+          ),
+        );
+      }
+      final VoidCallback? endAction = _pendingEndAction;
+      _pendingEndAction = null;
+      endAction?.call();
+    });
+  }
+
+  void _finishWithFling(Offset velocity) {
+    if (_gestureEnded) return;
+    _gestureEnded = true;
+    _finishAfterPendingGesture(() {
+      unawaited(widget.controller.cameraFling(vx: velocity.dx, vy: velocity.dy));
+      _clearGesture();
+    });
+  }
+
+  void _finishWithoutFling() {
+    if (_gestureEnded) return;
+    _gestureEnded = true;
+    _finishAfterPendingGesture(() {
+      unawaited(widget.controller.cameraTouchUp());
+      _clearGesture();
+    });
+  }
+
+  void _finishAfterPendingGesture(VoidCallback endAction) {
+    if (_orbitDelta == Offset.zero &&
+        _panDelta == Offset.zero &&
+        _zoomFactor == 1) {
+      endAction();
+      return;
+    }
+    _scheduleFlush(after: endAction);
+  }
+
+  void _resetPendingDeltas() {
+    _orbitDelta = Offset.zero;
+    _panDelta = Offset.zero;
+    _zoomFactor = 1;
+  }
+
+  void _clearGesture() {
+    _pointers.clear();
+    _tapStart = null;
+    _velocityTracker = null;
+    _primaryPointer = null;
+    _cancelled = false;
+    _blockedBySystemInset = false;
+    _tapEligible = false;
+    _hadMultiplePointers = false;
+    _resetPendingDeltas();
+  }
+
+  static Offset _centroid(List<Offset> points) {
+    final Offset total = points.fold<Offset>(
+      Offset.zero,
+      (Offset sum, Offset point) => sum + point,
+    );
+    return total / points.length.toDouble();
+  }
+
+  static double _span(List<Offset> points) {
+    final Offset center = _centroid(points);
+    final double squared = points.fold<double>(
+      0.0,
+      (double sum, Offset point) => sum + (point - center).distanceSquared,
+    );
+    return math.sqrt(squared / points.length.toDouble());
+  }
+}

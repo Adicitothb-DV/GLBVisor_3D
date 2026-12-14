@@ -113,11 +113,31 @@ class _ViewerScreenState extends State<ViewerScreen> {
   }
 
   void _paintMagenta() {
-    unawaited(_controller.setClearColor(_magenta));
+    unawaited(_setSolidColor(_magenta));
   }
 
   void _paintTheme() {
-    unawaited(_controller.setClearColor(_themeBackground(context)));
+    unawaited(_setSolidColor(_themeBackground(context)));
+  }
+
+  Future<void> _setSolidColor(Color color) async {
+    if (await _controller.setBackgroundMode('solid')) {
+      await _controller.setClearColor(color);
+    }
+  }
+
+  void _toggleBackgroundMode() {
+    final String current =
+        _controller.diagnostics?.backgroundMode ?? _controller.backgroundMode;
+    unawaited(
+      _controller.setBackgroundMode(
+        current == 'transparent' ? 'solid' : 'transparent',
+      ),
+    );
+  }
+
+  void _resetCamera() {
+    unawaited(_controller.resetCamera(animated: true));
   }
 
   void _reloadModel() {
@@ -290,6 +310,10 @@ class _ViewerScreenState extends State<ViewerScreen> {
                                       ? _switchTexture
                                       : null,
                                   onMeasure: canProbe ? _measurePixels : null,
+                                  onBackgroundToggle: canProbe
+                                      ? _toggleBackgroundMode
+                                      : null,
+                                  onResetCamera: canProbe ? _resetCamera : null,
                                   onCulling: canProbe
                                       ? () => _toggleProbe('culling')
                                       : null,
@@ -459,6 +483,8 @@ class _DiagnosticsPanel extends StatelessWidget {
     required this.onReload,
     required this.onSwitchTexture,
     required this.onMeasure,
+    required this.onBackgroundToggle,
+    required this.onResetCamera,
     required this.onCulling,
     required this.onSun,
     required this.onIbl,
@@ -473,6 +499,8 @@ class _DiagnosticsPanel extends StatelessWidget {
   final VoidCallback? onReload;
   final VoidCallback? onSwitchTexture;
   final VoidCallback? onMeasure;
+  final VoidCallback? onBackgroundToggle;
+  final VoidCallback? onResetCamera;
   final VoidCallback? onCulling;
   final VoidCallback? onSun;
   final VoidCallback? onIbl;
@@ -480,6 +508,7 @@ class _DiagnosticsPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ViewerDiagnostics? data = diagnostics;
+    final String backgroundMode = data?.backgroundMode ?? 'transparent';
     final TextStyle labelStyle = TextStyle(
       fontFamily: 'Inter',
       fontSize: 10,
@@ -498,7 +527,7 @@ class _DiagnosticsPanel extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            SizedBox(width: 58, child: Text(label, style: labelStyle)),
+            SizedBox(width: 78, child: Text(label, style: labelStyle)),
             Expanded(
               child: Text(value, style: valueStyle.copyWith(color: color)),
             ),
@@ -566,6 +595,31 @@ class _DiagnosticsPanel extends StatelessWidget {
                   color: data.iblLoaded ? null : palette.error,
                 ),
                 row('Color', data.clearColorHex),
+                row(
+                  'Fondo:',
+                  'pedido ${data.requestedBackgroundHex} / leído '
+                      '${data.backgroundReadAlpha < 0 ? '—' : '${data.backgroundReadHex} α${data.backgroundReadAlpha}'}',
+                ),
+                row(
+                  'Modo fondo',
+                  data.backgroundMode == 'transparent'
+                      ? 'transparente'
+                      : 'sólido',
+                ),
+                if (data.backgroundFallbackReason != null)
+                  row(
+                    'Fallo fondo',
+                    data.backgroundFallbackReason!,
+                    color: palette.error,
+                  ),
+                row(
+                  'Entrada de cámara (eventos/s)',
+                  '${data.cameraInputEventsPerSecond}',
+                ),
+                row(
+                  'Frames durante gestos (fps)',
+                  '${data.gestureFramesPerSecond}',
+                ),
                 row(
                   'Frames',
                   '${data.frames} · true ${data.beginFrameTrue} / false ${data.beginFrameFalse}',
@@ -640,6 +694,13 @@ class _DiagnosticsPanel extends StatelessWidget {
                   button('Recargar modelo', onReload),
                   button('Textura B', onSwitchTexture),
                   button('Medir píxeles', onMeasure),
+                  button(
+                    backgroundMode == 'transparent'
+                        ? 'Fondo: sólido'
+                        : 'Fondo: transparente',
+                    onBackgroundToggle,
+                  ),
+                  button('Reiniciar cámara', onResetCamera),
                   button('Sin culling', onCulling),
                   button('Luz x4', onSun),
                   button('Sin IBL', onIbl),

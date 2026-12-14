@@ -81,6 +81,13 @@ class ViewerDiagnostics {
     this.pixelAverageHex = '—',
     this.pixelBackgroundHex = '—',
     this.pixelError,
+    this.backgroundMode = 'transparent',
+    this.backgroundRequestedMode = 'transparent',
+    this.backgroundFallbackReason,
+    this.backgroundReadHex = '—',
+    this.backgroundReadAlpha = -1,
+    this.cameraInputEventsPerSecond = 0,
+    this.gestureFramesPerSecond = 0,
   });
 
   factory ViewerDiagnostics.fromMap(Map<Object?, Object?> map) {
@@ -131,6 +138,16 @@ class ViewerDiagnostics {
       pixelAverageHex: _text(map['pixelAverageHex'], '—'),
       pixelBackgroundHex: _text(map['pixelBackgroundHex'], '—'),
       pixelError: _nullableText(map['pixelError']),
+      backgroundMode: _text(map['backgroundMode'], 'transparent'),
+      backgroundRequestedMode: _text(
+        map['backgroundRequestedMode'],
+        'transparent',
+      ),
+      backgroundFallbackReason: _nullableText(map['backgroundFallbackReason']),
+      backgroundReadHex: _text(map['backgroundReadHex'], '—'),
+      backgroundReadAlpha: _int(map['backgroundReadAlpha'], fallback: -1),
+      cameraInputEventsPerSecond: _int(map['cameraInputEventsPerSecond']),
+      gestureFramesPerSecond: _int(map['gestureFramesPerSecond']),
     );
   }
 
@@ -205,14 +222,24 @@ class ViewerDiagnostics {
   final String pixelAverageHex;
   final String pixelBackgroundHex;
   final String? pixelError;
+  final String backgroundMode;
+  final String backgroundRequestedMode;
+  final String? backgroundFallbackReason;
+  final String backgroundReadHex;
+  final int backgroundReadAlpha;
+  final int cameraInputEventsPerSecond;
+  final int gestureFramesPerSecond;
 
   /// Color de limpieza que recibio el lado nativo, como #AARRGGBB.
   String get clearColorHex =>
       '#${clearColorArgb.toUnsigned(32).toRadixString(16).padLeft(8, '0').toUpperCase()}';
 
+  String get requestedBackgroundHex => '#${clearColorHex.substring(3)}';
+
   static bool _bool(Object? value) => value is bool && value;
 
-  static int _int(Object? value) => value is num ? value.toInt() : 0;
+  static int _int(Object? value, {int fallback = 0}) =>
+      value is num ? value.toInt() : fallback;
 
   static double _double(Object? value) => value is num ? value.toDouble() : 0;
 
@@ -262,12 +289,14 @@ class FilamentChannel {
     required int widthPx,
     required int heightPx,
     required int clearColorArgb,
+    String backgroundMode = 'transparent',
     bool msaa = true,
   }) async {
     final int? id = await _invoke<int>('createViewer', <String, Object?>{
       'widthPx': widthPx,
       'heightPx': heightPx,
       'clearColorArgb': clearColorArgb,
+      'backgroundMode': backgroundMode,
       'msaa': msaa,
     });
     if (id == null) {
@@ -300,6 +329,40 @@ class FilamentChannel {
 
   Future<void> setClearColor(int argb) {
     return _invoke<void>('setClearColor', <String, Object?>{'argb': argb});
+  }
+
+  Future<void> setBackgroundMode(String mode) {
+    return _invoke<void>('setBackgroundMode', <String, Object?>{'mode': mode});
+  }
+
+  Future<void> cameraGesture({
+    required double orbitDx,
+    required double orbitDy,
+    required double panDx,
+    required double panDy,
+    required double zoomFactor,
+  }) {
+    return _invoke<void>('cameraGesture', <String, Object?>{
+      'orbitDx': orbitDx,
+      'orbitDy': orbitDy,
+      'panDx': panDx,
+      'panDy': panDy,
+      'zoomFactor': zoomFactor,
+    });
+  }
+
+  Future<void> cameraFling({required double vx, required double vy}) {
+    return _invoke<void>('cameraFling', <String, Object?>{'vx': vx, 'vy': vy});
+  }
+
+  Future<void> cameraTouchDown() => _invoke<void>('cameraTouchDown');
+
+  Future<void> cameraTouchUp() => _invoke<void>('cameraTouchUp');
+
+  Future<void> resetCamera({required bool animated}) {
+    return _invoke<void>('resetCamera', <String, Object?>{
+      'animated': animated,
+    });
   }
 
   /// Cambia el origen de la superficie nativa y devuelve el nuevo textureId.
