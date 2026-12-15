@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/app_navigator.dart';
+import '../../app/routes.dart';
 import '../../features/home/data/recent_file.dart';
 import '../../features/home/data/recents_controller.dart';
 import '../../core/theme/app_colors.dart';
@@ -29,6 +30,7 @@ import 'data/viewer_error_messages.dart';
 import 'data/viewer_animation.dart';
 import 'data/viewer_source.dart';
 import 'data/view_preset.dart';
+import 'data/quality_preset.dart';
 import 'viewer_controller.dart';
 import 'widgets/filament_view.dart';
 import 'widgets/model_info_sheet.dart';
@@ -46,7 +48,7 @@ class ViewerScreen extends StatefulWidget {
 }
 
 class _ViewerScreenState extends State<ViewerScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver, RouteAware {
   static const Duration _diagnosticsInterval = Duration(milliseconds: 800);
   static const Duration _animationInfoInterval = Duration(milliseconds: 50);
   static const Duration _controlsFadeDuration = Duration(milliseconds: 200);
@@ -59,9 +61,14 @@ class _ViewerScreenState extends State<ViewerScreen>
   late final AnimationController _menuAnimation;
   late final AnimationController _actionsAnimation;
   late final Future<void> _sceneSettingsReady;
+  late final Future<void> _qualityPresetReady;
   late ViewerSource _source;
+  ViewerQualityPreset _qualityPreset = ViewerQualityPreset.auto;
   bool _loadRequested = false;
   int _lastRecordedGeneration = 0;
+  bool _routeVisible = true;
+  bool _appResumed = true;
+  bool _screenVisible = true;
   bool _controlsVisible = true;
   bool _showDiagnostics = false;
   bool _menuExpanded = false;
@@ -93,10 +100,17 @@ class _ViewerScreenState extends State<ViewerScreen>
   int _requestedPieceLoadGeneration = -1;
   String? _lastPieceError;
   String? _lastSelectedPieceId;
+  String? _lastLoadWarning;
+  ModalRoute<dynamic>? _observedRoute;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appResumed =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _screenVisible = _routeVisible && _appResumed;
     _source = widget.source;
     _menuAnimation = AnimationController(
       vsync: this,
@@ -109,14 +123,83 @@ class _ViewerScreenState extends State<ViewerScreen>
       reverseDuration: AppDurations.fast,
     );
     _sceneSettingsReady = _restoreSceneSettings();
+    _qualityPresetReady = _restoreQualityPreset();
     registerActiveViewer(_replaceSource);
     _controller.addListener(_handleControllerChanged);
+    _controller.diagnosticsListenable.addListener(_handleDiagnosticsChanged);
     unawaited(_restoreMeasurementUnit());
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (_observedRoute != route) {
+      if (_observedRoute != null) appRouteObserver.unsubscribe(this);
+      _observedRoute = route;
+      if (route != null) appRouteObserver.subscribe(this, route);
+    }
+    _routeVisible = route?.isCurrent ?? true;
+    _syncScreenVisibility();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+    _syncScreenVisibility();
+  }
+
+  @override
+  void didPush() => _setRouteVisible(true);
+
+  @override
+  void didPushNext() => _setRouteVisible(false);
+
+  @override
+  void didPopNext() => _setRouteVisible(true);
+
+  @override
+  void didPop() => _setRouteVisible(false);
+
+  void _setRouteVisible(bool visible) {
+    _routeVisible = visible;
+    _syncScreenVisibility();
+  }
+
+  void _syncScreenVisibility() {
+    final bool visible = _routeVisible && _appResumed;
+    if (_screenVisible == visible) return;
+    _screenVisible = visible;
+    if (!visible) {
+      _diagnosticsTimer?.cancel();
+      _diagnosticsTimer = null;
+      _animationInfoTimer?.cancel();
+      _animationInfoTimer = null;
+      _thumbnailWaitTimer?.cancel();
+      _thumbnailWaitTimer = null;
+      _captureFlashTimer?.cancel();
+      _captureFlashTimer = null;
+      _captureFlash = false;
+      _menuAnimation.stop();
+      _actionsAnimation.stop();
+      _menuAnimation.value = 0;
+      _actionsAnimation.value = 0;
+      _menuExpanded = false;
+      _activeMenuGroup = null;
+    }
+    if (mounted) setState(() {});
+    if (!visible) return;
+    if (_showDiagnostics) _startDiagnosticsPolling();
+    _syncAnimationInfo();
+    _maybeGenerateThumbnail();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_observedRoute != null) appRouteObserver.unsubscribe(this);
     _controller.removeListener(_handleControllerChanged);
+    _controller.diagnosticsListenable.removeListener(_handleDiagnosticsChanged);
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
     _animationInfoTimer?.cancel();
@@ -154,6 +237,7 @@ class _ViewerScreenState extends State<ViewerScreen>
       _thumbnailGenerating = false;
     }
     if (!mounted ||
+        !_screenVisible ||
         !_controller.isModelReady ||
         _source is! FileSource ||
         _thumbnailGeneration == generation ||
@@ -279,12 +363,22 @@ class _ViewerScreenState extends State<ViewerScreen>
       _lastPieceError = pieceError;
       _showProbeMessage('Piezas: $pieceError');
     }
+    final String? loadWarning = _controller.loadWarning;
+    if (loadWarning == null) {
+      _lastLoadWarning = null;
+    } else if (loadWarning != _lastLoadWarning) {
+      _lastLoadWarning = loadWarning;
+      _showProbeMessage(loadWarning);
+    }
+  }
+
+  void _handleDiagnosticsChanged() {
     final String? error = _controller.diagnostics?.boundsError;
     if (error == null) {
       _lastBoundsError = null;
     } else if (error != _lastBoundsError) {
       _lastBoundsError = error;
-      _showProbeMessage('Caja: $error');
+      if (_screenVisible) _showProbeMessage('Caja: $error');
     }
   }
 
@@ -321,6 +415,18 @@ class _ViewerScreenState extends State<ViewerScreen>
       if (!mounted) return;
       setState(() => _sceneSettingsLoaded = true);
       _showProbeMessage('No se pudieron leer las preferencias de escena: $error');
+    }
+  }
+
+  Future<void> _restoreQualityPreset() async {
+    try {
+      final SharedPreferences preferences =
+          await SharedPreferences.getInstance();
+      _qualityPreset = ViewerQualityPreset.restore(preferences);
+    } on Exception catch (error) {
+      if (mounted) {
+        _showProbeMessage('No se pudo leer la calidad preferida: $error');
+      }
     }
   }
 
@@ -429,7 +535,10 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   Future<void> _startViewerWithSceneSettings() async {
-    await _sceneSettingsReady;
+    await Future.wait<void>(<Future<void>>[
+      _sceneSettingsReady,
+      _qualityPresetReady,
+    ]);
     if (!mounted) return;
     await _applySceneSettingsToViewer();
     if (!mounted) return;
@@ -437,6 +546,14 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   Future<void> _applySceneSettingsToViewer() async {
+    final bool qualityApplied = await _controller.setQualityPreset(
+      _qualityPreset.id,
+    );
+    if (!qualityApplied && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo aplicar la calidad.',
+      );
+    }
     final bool lightingApplied = await _controller.setLighting(
       preset: _sceneSettings.lightPreset.id,
       intensityMultiplier: _sceneSettings.intensityMultiplier,
@@ -593,6 +710,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   void _syncAnimationPolling() {
     final bool shouldPoll =
         mounted &&
+        _screenVisible &&
         _controlsVisible &&
         _controller.isModelReady &&
         (_controller.animationInfo?.hasAnimations ?? false);
@@ -703,8 +821,17 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
     setState(() => _showDiagnostics = true);
     unawaited(_refreshDiagnostics());
+    _startDiagnosticsPolling();
+  }
+
+  void _startDiagnosticsPolling() {
+    if (!_screenVisible || !_showDiagnostics || _diagnosticsTimer != null) {
+      return;
+    }
     _diagnosticsTimer = Timer.periodic(_diagnosticsInterval, (Timer _) {
-      if (_showDiagnostics) unawaited(_refreshDiagnostics());
+      if (_screenVisible && _showDiagnostics) {
+        unawaited(_refreshDiagnostics());
+      }
     });
   }
 
@@ -1357,9 +1484,11 @@ class _ViewerScreenState extends State<ViewerScreen>
       onPopInvokedWithResult: _onPopInvoked,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        body: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
+        body: TickerMode(
+          enabled: _screenVisible,
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
             Positioned.fill(
               child: RepaintBoundary(
                 key: _captureBoundaryKey,
@@ -1816,18 +1945,31 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                   ),
                                                   SizedBox(
                                                     width: panelWidth,
-                                                    child: _DiagnosticsPanel(
-                                                      diagnostics: _controller
-                                                          .diagnostics,
-                                                      probeMessage:
-                                                          _controller
-                                                              .probeMessage,
-                                                      palette: palette,
-                                                      maxHeight:
-                                                          constraints.maxHeight *
-                                                          0.45,
-                                                      onCopy:
-                                                          _copyDiagnostics,
+                                                    child: ValueListenableBuilder<
+                                                      ViewerDiagnostics?
+                                                    >(
+                                                      valueListenable: _controller
+                                                          .diagnosticsListenable,
+                                                      builder:
+                                                          (
+                                                            BuildContext context,
+                                                            ViewerDiagnostics?
+                                                            diagnostics,
+                                                            Widget? child,
+                                                          ) => _DiagnosticsPanel(
+                                                            diagnostics:
+                                                                diagnostics,
+                                                            probeMessage:
+                                                                _controller
+                                                                    .probeMessage,
+                                                            palette: palette,
+                                                            maxHeight:
+                                                                constraints
+                                                                    .maxHeight *
+                                                                0.45,
+                                                            onCopy:
+                                                                _copyDiagnostics,
+                                                          ),
                                                     ),
                                                   ),
                                                 ],
@@ -1841,12 +1983,23 @@ class _ViewerScreenState extends State<ViewerScreen>
                                               bottom:
                                                   animationBottomReserve +
                                                   AppSpacing.sm,
-                                              child: _MeasurementPanel(
-                                                diagnostics:
-                                                    _controller.diagnostics,
-                                                unit: _measurementUnit,
-                                                onCycleUnit:
-                                                    _cycleMeasurementUnit,
+                                              child: ValueListenableBuilder<
+                                                ViewerDiagnostics?
+                                              >(
+                                                valueListenable: _controller
+                                                    .diagnosticsListenable,
+                                                builder:
+                                                    (
+                                                      BuildContext context,
+                                                      ViewerDiagnostics?
+                                                      diagnostics,
+                                                      Widget? child,
+                                                    ) => _MeasurementPanel(
+                                                      diagnostics: diagnostics,
+                                                      unit: _measurementUnit,
+                                                      onCycleUnit:
+                                                          _cycleMeasurementUnit,
+                                                    ),
                                               ),
                                             ),
                                           if (showAnimationBar)
@@ -1935,7 +2088,8 @@ class _ViewerScreenState extends State<ViewerScreen>
                 ),
               ),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -3008,12 +3162,34 @@ List<_DiagnosticSection> _diagnosticSections(
             'false ${data.beginFrameFalse}',
       ),
       _DiagnosticRow(
+        'Tiempo medio / p95',
+        '${data.frameTimeAverageMs.toStringAsFixed(2)} / '
+            '${data.frameTimeP95Ms.toStringAsFixed(2)} ms',
+      ),
+      _DiagnosticRow(
+        'Frames en reposo',
+        '${data.idleFrameCallbacks}',
+      ),
+      _DiagnosticRow(
+        'Carga del modelo',
+        '${data.modelLoadTimeMs} ms',
+      ),
+      _DiagnosticRow(
+        'Heap nativo aprox.',
+        '${(data.nativeHeapAllocatedBytes / (1024 * 1024)).toStringAsFixed(1)} MiB',
+      ),
+      _DiagnosticRow(
         'Entrada cámara',
         '${data.cameraInputEventsPerSecond} eventos/s',
       ),
       _DiagnosticRow(
         'Frames en gestos',
         '${data.gestureFramesPerSecond} fps',
+      ),
+      _DiagnosticRow(
+        'Calidad',
+        '${data.qualityPreset} · escala ${data.qualityScale.toStringAsFixed(2)}'
+            '${data.heavyModel ? ' · modelo pesado' : ''}',
       ),
     ]),
   ];

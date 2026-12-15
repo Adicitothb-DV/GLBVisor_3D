@@ -1,14 +1,15 @@
 package com.glbvisor.glbvisor.viewer
 
 import android.content.Context
+import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
-import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
+import com.google.android.filament.Engine
 import com.google.android.filament.LightManager
 import com.google.android.filament.PixelBufferDescriptor
 import com.google.android.filament.Renderer
@@ -51,12 +52,14 @@ internal data class CapturedPixels(
  */
 internal class FilamentRenderer(
     context: Context,
+    private val engine: Engine,
     flutterAssets: FlutterAssets,
     widthPx: Int,
     heightPx: Int,
     clearColorArgb: Int,
     backgroundMode: String,
     msaaRequested: Boolean,
+    qualityPreset: QualityPreset,
 ) {
     companion object {
         private const val TAG = "GlbVisor"
@@ -68,7 +71,7 @@ internal class FilamentRenderer(
         private const val AUTO_ROTATE_DEGREES_PER_SECOND = 10.31324f
         private const val IBL_INTENSITY = 22000f
         private const val SUN_INTENSITY = 40000f
-        private const val AUTO_ROTATE_RESUME_DELAY_NANOS = 2_000_000_000L
+        private const val AUTO_ROTATE_RESUME_DELAY_NANOS = 200_000_000L
         private const val DIAGNOSTIC_WINDOW_NANOS = 1_000_000_000L
         private const val TRANSPARENT_ALPHA_THRESHOLD = 8
         private const val MAX_CAPTURE_BYTES = 64L * 1024 * 1024
@@ -99,8 +102,6 @@ internal class FilamentRenderer(
     }
 
     private val assets = flutterAssets
-    private val engine = Engine.create()
-
     /** Backend real del engine (OpenGL o Vulkan); se lee una vez, al crear. */
     private val backendName: String = try {
         engine.backend.name
@@ -154,6 +155,7 @@ internal class FilamentRenderer(
     private var backgroundCheckPending = backgroundMode == ViewerBackground.TRANSPARENT
     private var transparentBeginFrameFailures = 0
     private var destroyed = false
+    private var renderingEnabled = true
 
     private var frameScheduled = false
     private var dirty = true
@@ -168,6 +170,18 @@ internal class FilamentRenderer(
     private var loadListener: LoadListener? = null
     private val cameraInputTimes = ArrayDeque<Long>()
     private val gestureFrameTimes = ArrayDeque<Long>()
+    private val renderedFrameTimesMs = ArrayDeque<Double>()
+    private val qualityPolicy = AdaptiveQualityPolicy()
+    private var lastPerformanceFrameNanos = 0L
+    private var idleFrameCallbacks = 0L
+    private var modelLoadStartedNanos = 0L
+    private var modelLoadTimeMs = 0L
+    private var modelFileSizeBytes = 0L
+    private var modelTriangles = 0L
+    private var heavyModel = false
+    private var qualityMotionActive = false
+    private var supportedMsaa = false
+    private var appliedQualityLevel: QualityLevel? = null
 
     private var frames = 0L
     private var beginFrameTrue = 0L
@@ -221,6 +235,7 @@ internal class FilamentRenderer(
     private val gpuName: String by lazy { GpuInfo.describe() }
 
     init {
+        qualityPolicy.setPreset(qualityPreset)
         updateClearRgb(clearColorArgb)
         configureView(msaaRequested)
         configureBackground(activeBackgroundMode)
@@ -380,9 +395,36 @@ internal class FilamentRenderer(
         choreographer.removeFrameCallback(frameCallback)
         frameScheduled = false
         lastFrameNanos = 0L
+        lastPerformanceFrameNanos = 0L
+        cameraGestureActive = false
+        qualityPolicy.onInteractionEnd(
+            System.nanoTime(),
+            AUTO_ROTATE_RESUME_DELAY_NANOS,
+        )
         activeSurface = null
         swapChain?.let { engine.destroySwapChain(it) }
         swapChain = null
+    }
+
+    fun setRenderingEnabled(enabled: Boolean) {
+        if (renderingEnabled == enabled) return
+        renderingEnabled = enabled
+        lastFrameNanos = 0L
+        lastPerformanceFrameNanos = 0L
+        autoRotateWasRunning = false
+        if (!enabled) {
+            choreographer.removeFrameCallback(frameCallback)
+            frameScheduled = false
+            cameraGestureActive = false
+            qualityPolicy.onInteractionEnd(
+                System.nanoTime(),
+                AUTO_ROTATE_RESUME_DELAY_NANOS,
+            )
+            qualityMotionActive = false
+            applyQuality(System.nanoTime())
+            return
+        }
+        requestRender()
     }
 
     fun onSurfaceAvailable(surface: Surface, widthPx: Int, heightPx: Int) {
@@ -423,6 +465,12 @@ internal class FilamentRenderer(
         autoRotate = enabled
         autoRotateWasRunning = false
         lastFrameNanos = 0L
+        requestRender()
+    }
+
+    fun setQualityPreset(preset: QualityPreset) {
+        qualityPolicy.setPreset(preset)
+        applyQuality(System.nanoTime())
         requestRender()
     }
 
@@ -530,6 +578,9 @@ internal class FilamentRenderer(
     fun cameraTouchDown() {
         recordCameraInput()
         cameraGestureActive = true
+        lastPerformanceFrameNanos = 0L
+        qualityPolicy.onInteractionStart()
+        applyQuality(System.nanoTime())
         cameraController.cancelMotion()
         pauseAutoRotate()
         applyCameraPose()
@@ -539,6 +590,10 @@ internal class FilamentRenderer(
     fun cameraTouchUp() {
         recordCameraInput()
         cameraGestureActive = false
+        qualityPolicy.onInteractionEnd(System.nanoTime(), AUTO_ROTATE_RESUME_DELAY_NANOS)
+        if (autoRotate) cameraController.reset(animated = true)
+        applyCameraPose()
+        applyQuality(System.nanoTime())
         pauseAutoRotate()
         requestRender()
     }
@@ -553,6 +608,8 @@ internal class FilamentRenderer(
         focalY: Float?,
     ) {
         recordCameraInput()
+        qualityPolicy.onInteractionStart()
+        applyQuality(System.nanoTime())
         pauseAutoRotate()
         if (orbitDx != 0f || orbitDy != 0f) cameraController.onOrbit(orbitDx, orbitDy)
         if (panDx != 0f || panDy != 0f) cameraController.onPan(panDx, panDy)
@@ -566,8 +623,14 @@ internal class FilamentRenderer(
     fun cameraFling(vx: Float, vy: Float) {
         recordCameraInput()
         cameraGestureActive = false
+        qualityPolicy.onInteractionEnd(System.nanoTime(), AUTO_ROTATE_RESUME_DELAY_NANOS)
         pauseAutoRotate()
-        cameraController.fling(vx, vy)
+        if (autoRotate) {
+            if (!cameraController.isAnimating) cameraController.reset(animated = true)
+        } else {
+            cameraController.fling(vx, vy)
+        }
+        applyQuality(System.nanoTime())
         requestRender()
     }
 
@@ -632,9 +695,24 @@ internal class FilamentRenderer(
         return true
     }
 
-    fun startLoad(buffer: ByteBuffer, listener: LoadListener) {
+    fun startLoad(
+        buffer: ByteBuffer,
+        listener: LoadListener,
+        fileSizeBytes: Long,
+        triangles: Long,
+    ) {
         loadListener = listener
         modelLoaded = false
+        renderedFrameTimesMs.clear()
+        lastPerformanceFrameNanos = 0L
+        qualityPolicy.resetMeasurements()
+        modelFileSizeBytes = fileSizeBytes
+        modelTriangles = triangles
+        heavyModel = HeavyModelThresholds.isHeavy(fileSizeBytes, triangles)
+        qualityPolicy.setHeavyModel(heavyModel)
+        modelLoadStartedNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        modelLoadTimeMs = 0L
+        applyQuality(System.nanoTime())
         selectedPieceId = null
         appliedPieceVisibility.clear()
         if (pieceBoundsOverlayLazy.isInitialized()) pieceBoundsOverlay.hide()
@@ -647,12 +725,14 @@ internal class FilamentRenderer(
         try {
             modelLoader.beginLoad(buffer)
         } catch (error: ModelLoadException) {
+            releaseFailedModelLoad(error)
             loadListener = null
             lastError = "${error.code}: ${error.message}"
             listener.onError(error.code, error.message)
             requestRender()
             return
         } catch (error: OutOfMemoryError) {
+            releaseFailedModelLoad(error)
             loadListener = null
             lastError = "${ViewerErrorCodes.OUT_OF_MEMORY}: memoria agotada"
             listener.onError(
@@ -662,6 +742,7 @@ internal class FilamentRenderer(
             requestRender()
             return
         } catch (error: Throwable) {
+            releaseFailedModelLoad(error)
             loadListener = null
             val message = "${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}"
             lastError = "${ViewerErrorCodes.LOAD_FAILED}: $message"
@@ -740,18 +821,28 @@ internal class FilamentRenderer(
             backgroundReadAlpha = backgroundReadAlpha,
             cameraInputEventsPerSecond = eventsPerSecond(cameraInputTimes),
             gestureFramesPerSecond = eventsPerSecond(gestureFrameTimes),
+            frameTimeAverageMs = renderedFrameTimesMs.averageOrZero(),
+            frameTimeP95Ms = renderedFrameTimesMs.percentile95OrZero(),
+            idleFrameCallbacks = idleFrameCallbacks,
+            modelLoadTimeMs = modelLoadTimeMs,
+            nativeHeapAllocatedBytes = Debug.getNativeHeapAllocatedSize(),
+            qualityPreset = qualityPolicy.preset.channelValue,
+            qualityScale = qualityPolicy.currentScale(System.nanoTime()),
+            heavyModel = heavyModel,
+            modelFileSizeBytes = modelFileSizeBytes,
+            modelTriangles = modelTriangles,
         )
     }
 
     private fun scheduleFrame() {
-        if (destroyed || frameScheduled) return
+        if (destroyed || !renderingEnabled || frameScheduled) return
         frameScheduled = true
         choreographer.postFrameCallback(frameCallback)
     }
 
     private fun onFrame(frameTimeNanos: Long) {
         frameScheduled = false
-        if (destroyed) return
+        if (destroyed || !renderingEnabled) return
 
         tickModelLoad()
 
@@ -785,18 +876,49 @@ internal class FilamentRenderer(
         if (cameraChanged) applyCameraPose()
 
         val sc = swapChain
-        if (sc != null &&
-            (dirty || cameraChanged || cameraAnimating || modelLoader.isLoading || animationFrame)
-        ) {
-            val isGestureFrame = cameraGestureActive || cameraWasAnimating
-            dirty = false
-            if (draw(sc, frameTimeNanos) && isGestureFrame) {
-                addTimestamp(gestureFrameTimes, frameTimeNanos)
+        val hasRenderWork = dirty || cameraChanged || cameraAnimating ||
+            cameraGestureActive || modelLoader.isLoading || animationFrame
+        val animationActive = cameraGestureActive || cameraAnimating ||
+            animationTimeline.isPlaying || rotateNow
+        if (animationActive != qualityMotionActive) {
+            qualityMotionActive = animationActive
+            if (animationActive) {
+                qualityPolicy.onInteractionStart()
+            } else {
+                qualityPolicy.onInteractionEnd(
+                    frameTimeNanos,
+                    AUTO_ROTATE_RESUME_DELAY_NANOS,
+                )
             }
+            applyQuality(frameTimeNanos)
+        }
+        if (sc != null && hasRenderWork) {
+            val isGestureFrame = cameraGestureActive
+            dirty = false
+            if (draw(sc, frameTimeNanos)) {
+                if (isGestureFrame) addTimestamp(gestureFrameTimes, frameTimeNanos)
+                if (lastPerformanceFrameNanos > 0L &&
+                    frameTimeNanos > lastPerformanceFrameNanos
+                ) {
+                    val frameTimeMs =
+                        (frameTimeNanos - lastPerformanceFrameNanos) / 1_000_000.0
+                    renderedFrameTimesMs.addLast(frameTimeMs)
+                    while (renderedFrameTimesMs.size > 120) {
+                        renderedFrameTimesMs.removeFirst()
+                    }
+                    qualityPolicy.addFrameTime(frameTimeMs)
+                    applyQuality(frameTimeNanos)
+                }
+                lastPerformanceFrameNanos =
+                    if (animationActive) frameTimeNanos else 0L
+            }
+        } else {
+            idleFrameCallbacks++
+            lastPerformanceFrameNanos = 0L
         }
 
-        if (cameraController.isAnimating || modelLoader.isLoading || rotateNow ||
-            animationTimeline.isPlaying
+        if (cameraGestureActive || cameraController.isAnimating ||
+            modelLoader.isLoading || rotateNow || animationTimeline.isPlaying
         ) {
             scheduleFrame()
         } else if (autoRotate && frameTimeNanos < autoRotatePausedUntilNanos) {
@@ -812,6 +934,10 @@ internal class FilamentRenderer(
                 val listener = loadListener
                 loadListener = null
                 modelLoaded = true
+                modelLoadTimeMs = (
+                    (android.os.SystemClock.elapsedRealtimeNanos() - modelLoadStartedNanos) /
+                        1_000_000L
+                    ).coerceAtLeast(0L)
                 lastError = null
                 lastFrameNanos = 0L
                 val firstAnimation = modelLoader.modelAnimations.firstOrNull()
@@ -829,6 +955,7 @@ internal class FilamentRenderer(
                 listener?.onReady()
             }
         } catch (error: ModelLoadException) {
+            releaseFailedModelLoad(error)
             val listener = loadListener
             loadListener = null
             modelLoaded = false
@@ -836,6 +963,7 @@ internal class FilamentRenderer(
             requestRender()
             listener?.onError(error.code, error.message)
         } catch (error: OutOfMemoryError) {
+            releaseFailedModelLoad(error)
             val listener = loadListener
             loadListener = null
             modelLoaded = false
@@ -846,6 +974,7 @@ internal class FilamentRenderer(
                 "No hay memoria suficiente para cargar el modelo.",
             )
         } catch (error: Throwable) {
+            releaseFailedModelLoad(error)
             val listener = loadListener
             loadListener = null
             modelLoaded = false
@@ -853,6 +982,15 @@ internal class FilamentRenderer(
             lastError = "${ViewerErrorCodes.LOAD_FAILED}: $message"
             requestRender()
             listener?.onError(ViewerErrorCodes.LOAD_FAILED, message)
+        }
+    }
+
+    private fun releaseFailedModelLoad(error: Throwable) {
+        try {
+            modelLoader.destroyCurrent()
+        } catch (cleanupError: Throwable) {
+            Log.e(TAG, "No se pudo liberar un modelo con carga fallida", cleanupError)
+            error.addSuppressed(cleanupError)
         }
     }
 
@@ -1188,15 +1326,41 @@ internal class FilamentRenderer(
 
         // Filament requiere ES 3.0 en Android; se consulta ademas si el driver
         // acepta un swapchain con 4 muestras antes de activar MSAA.
-        val msaaSupported = msaaRequested && SwapChain.isMSAASwapChainSupported(engine, 4)
-        msaaActive = msaaSupported
+        supportedMsaa = msaaRequested && SwapChain.isMSAASwapChainSupported(engine, 4)
+        msaaActive = supportedMsaa
         view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
-            enabled = msaaSupported
-            sampleCount = if (msaaSupported) 4 else 1
+            enabled = supportedMsaa
+            sampleCount = if (supportedMsaa) 4 else 1
         }
-        if (!msaaSupported) {
+        if (!supportedMsaa) {
             view.antiAliasing = View.AntiAliasing.FXAA
         }
+        view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
+            enabled = true
+            minScale = 1f
+            maxScale = 1f
+            homogeneousScaling = true
+        }
+        applyQuality(System.nanoTime())
+    }
+
+    private fun applyQuality(nowNanos: Long) {
+        val level = qualityPolicy.currentLevel(nowNanos)
+        if (appliedQualityLevel == level) return
+        view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
+            enabled = true
+            minScale = level.scale
+            maxScale = level.scale
+            homogeneousScaling = true
+        }
+        val msaa = level.msaaEnabled && supportedMsaa
+        view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
+            enabled = msaa
+            sampleCount = if (msaa) 4 else 1
+        }
+        msaaActive = msaa
+        appliedQualityLevel = level
+        dirty = true
     }
 
     private fun configureBackground(mode: String) {
@@ -1316,7 +1480,7 @@ internal class FilamentRenderer(
     }
 
     private fun scheduleFrameDelayed(delayNanos: Long) {
-        if (destroyed || frameScheduled) return
+        if (destroyed || !renderingEnabled || frameScheduled) return
         frameScheduled = true
         choreographer.postFrameCallbackDelayed(
             frameCallback,
@@ -1420,8 +1584,18 @@ internal class FilamentRenderer(
         engine.destroyCameraComponent(cameraEntity)
         engine.entityManager.destroy(cameraEntity)
         engine.entityManager.destroy(lightEntity)
-        engine.destroy()
         if (captureThread.isInitialized()) captureThread.value.quitSafely()
+    }
+
+    private fun ArrayDeque<Double>.averageOrZero(): Double =
+        if (isEmpty()) 0.0 else average()
+
+    private fun ArrayDeque<Double>.percentile95OrZero(): Double {
+        if (isEmpty()) return 0.0
+        val sorted = toList().sorted()
+        val index = (kotlin.math.ceil(sorted.size * 0.95).toInt() - 1)
+            .coerceIn(0, sorted.lastIndex)
+        return sorted[index]
     }
 
     /** Guarda los bytes lineales del fondo, para comparar contra la lectura. */

@@ -107,6 +107,54 @@ def patch_gradle() -> None:
     if "minSdk = 26" not in text and "minSdkVersion 26" not in text and "minSdk 26" not in text:
         fail(f"No se pudo fijar minSdk 26 en {path}")
 
+    release_block = re.search(r"release\s*\{", text)
+    if release_block is None:
+        fail(f"No se encontro buildTypes.release en {path}")
+    if kotlin_dsl:
+        release_rules = (
+            ("isMinifyEnabled", "isMinifyEnabled = true"),
+            ("isShrinkResources", "isShrinkResources = true"),
+        )
+    else:
+        release_rules = (
+            ("minifyEnabled", "minifyEnabled true"),
+            ("shrinkResources", "shrinkResources true"),
+        )
+    insertion = ""
+    for property_name, setting in release_rules:
+        if not re.search(rf"\b{property_name}\s*(?:=\s*)?true\b", text):
+            insertion += f"\n            {setting}\n"
+    if insertion:
+        end = release_block.end()
+        text = text[:end] + insertion + text[end:]
+
+    if "proguard-rules.pro" not in text:
+        if kotlin_dsl:
+            rules = (
+                "\n            proguardFiles(\n"
+                '                getDefaultProguardFile("proguard-android-optimize.txt"),\n'
+                '                "proguard-rules.pro",\n'
+                "            )\n"
+            )
+        else:
+            rules = (
+                "\n            proguardFiles getDefaultProguardFile("
+                "'proguard-android-optimize.txt'), 'proguard-rules.pro'\n"
+            )
+        release_block = re.search(r"release\s*\{", text)
+        if release_block is None:
+            fail(f"No se encontro buildTypes.release en {path}")
+        end = release_block.end()
+        text = text[:end] + rules + text[end:]
+
+    if "junit:junit:4.13.2" not in text:
+        junit_dependency = (
+            '\ndependencies { testImplementation("junit:junit:4.13.2") }\n'
+            if kotlin_dsl
+            else "\ndependencies { testImplementation 'junit:junit:4.13.2' }\n"
+        )
+        text = text.rstrip() + "\n" + junit_dependency
+
     if "filament-android" in text:
         path.write_text(text)
         print(f"{path.relative_to(ROOT)} ya tiene Filament")
@@ -129,24 +177,6 @@ def patch_gradle() -> None:
         )
     end = android_block.end()
     text = text[:end] + resources + text[end:]
-
-    release_block = re.search(r"release\s*\{", text)
-    if release_block is None:
-        fail(f"No se encontro buildTypes.release en {path}")
-    if kotlin_dsl:
-        rules = (
-            "\n            proguardFiles(\n"
-            '                getDefaultProguardFile("proguard-android-optimize.txt"),\n'
-            '                "proguard-rules.pro",\n'
-            "            )\n"
-        )
-    else:
-        rules = (
-            "\n            proguardFiles getDefaultProguardFile("
-            "'proguard-android-optimize.txt'), 'proguard-rules.pro'\n"
-        )
-    end = release_block.end()
-    text = text[:end] + rules + text[end:]
 
     dependencies = (
         "\ndependencies {\n"

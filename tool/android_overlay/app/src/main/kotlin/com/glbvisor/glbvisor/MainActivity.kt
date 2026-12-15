@@ -21,4 +21,19 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         GlbVisorViewerPlugin.handleNewIntent(intent)
     }
+
+    override fun onStart() {
+        super.onStart()
+        GlbVisorViewerPlugin.notifyAppStarted()
+    }
+
+    override fun onStop() {
+        GlbVisorViewerPlugin.notifyAppStopped()
+        super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        GlbVisorViewerPlugin.notifyTrimMemory(level)
+    }
 }

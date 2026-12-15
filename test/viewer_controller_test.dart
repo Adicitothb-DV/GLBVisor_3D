@@ -15,6 +15,8 @@ class _FakeChannel extends FilamentChannel {
   final List<String> calls = <String>[];
   int? lastCreateClearColor;
   bool? lastAutoRotate;
+  String? lastQualityPreset;
+  ViewerLoadResult loadResult = const ViewerLoadResult();
   String? lastLightingPreset;
   double? lastLightingIntensity;
   double? lastEnvironmentRotation;
@@ -32,12 +34,13 @@ class _FakeChannel extends FilamentChannel {
   int uriCalls = 0;
 
   @override
-  Future<void> loadModelUri(String uri, {String? name}) async {
+  Future<ViewerLoadResult> loadModelUri(String uri, {String? name}) async {
     calls.add('loadModelUri:$uri');
     uriCalls++;
     final Completer<void>? gate = loadGate;
     if (gate != null) await gate.future;
     if (uriError != null) throw uriError!;
+    return loadResult;
   }
 
   @override
@@ -61,14 +64,21 @@ class _FakeChannel extends FilamentChannel {
   }
 
   @override
-  Future<void> loadModelAsset(String assetPath) async {
+  Future<ViewerLoadResult> loadModelAsset(String assetPath) async {
     calls.add('loadModelAsset');
+    return loadResult;
   }
 
   @override
   Future<void> setAutoRotate(bool enabled) async {
     calls.add('setAutoRotate');
     lastAutoRotate = enabled;
+  }
+
+  @override
+  Future<void> setQualityPreset(String preset) async {
+    calls.add('setQualityPreset');
+    lastQualityPreset = preset;
   }
 
   @override
@@ -167,6 +177,34 @@ class _FakeChannel extends FilamentChannel {
 }
 
 void main() {
+  test('el diagnóstico decodifica las nuevas métricas de rendimiento', () {
+    final ViewerDiagnostics diagnostics = ViewerDiagnostics.fromMap(
+      <Object?, Object?>{
+        'frameTimeAverageMs': 14.5,
+        'frameTimeP95Ms': 22.0,
+        'idleFrameCallbacks': 0,
+        'modelLoadTimeMs': 1350,
+        'nativeHeapAllocatedBytes': 2097152,
+        'qualityPreset': 'auto',
+        'qualityScale': 0.82,
+        'heavyModel': true,
+        'modelFileSizeBytes': 1024,
+        'modelTriangles': 500,
+      },
+    );
+
+    expect(diagnostics.frameTimeAverageMs, 14.5);
+    expect(diagnostics.frameTimeP95Ms, 22.0);
+    expect(diagnostics.idleFrameCallbacks, 0);
+    expect(diagnostics.modelLoadTimeMs, 1350);
+    expect(diagnostics.nativeHeapAllocatedBytes, 2097152);
+    expect(diagnostics.qualityPreset, 'auto');
+    expect(diagnostics.qualityScale, 0.82);
+    expect(diagnostics.heavyModel, isTrue);
+    expect(diagnostics.modelFileSizeBytes, 1024);
+    expect(diagnostics.modelTriangles, 500);
+  });
+
   // 0xFFF5F5F7 no cabe en un Int de 32 bits con signo: Flutter lo envia como
   // Long y el lado nativo debe convertirlo con Number.
   const int bigArgb = 0xFFF5F5F7;
@@ -302,6 +340,12 @@ void main() {
 
   test('un modelo se puede cargar desde una URI', () async {
     final _FakeChannel channel = _FakeChannel();
+    channel.loadResult = const ViewerLoadResult(
+      heavyModel: true,
+      warning: 'Modelo pesado',
+      fileSizeBytes: 200,
+      triangles: 300,
+    );
     final ViewerController controller = ViewerController(channel: channel);
 
     await controller.initialize(
@@ -314,7 +358,21 @@ void main() {
     );
 
     expect(controller.isModelReady, isTrue);
+    expect(controller.loadWarning, 'Modelo pesado');
     expect(channel.calls, contains('loadModelUri:content://doc/1'));
+  });
+
+  test('el controlador reenvia la calidad al canal nativo', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+    await controller.initialize(
+      widthPx: 800,
+      heightPx: 600,
+      clearColor: const Color(bigArgb),
+    );
+
+    expect(await controller.setQualityPreset('saving'), isTrue);
+    expect(channel.lastQualityPreset, 'saving');
   });
 
   test('el controlador reenvia ajustes de escena al canal nativo', () async {
@@ -426,12 +484,19 @@ void main() {
   test('el panel de diagnostico lee el estado nativo', () async {
     final _FakeChannel channel = _FakeChannel();
     final ViewerController controller = ViewerController(channel: channel);
+    int controllerNotifications = 0;
+    int diagnosticsNotifications = 0;
+    controller.addListener(() => controllerNotifications++);
+    controller.diagnosticsListenable.addListener(
+      () => diagnosticsNotifications++,
+    );
 
     await controller.initialize(
       widthPx: 1080,
       heightPx: 1920,
       clearColor: const Color(bigArgb),
     );
+    controllerNotifications = 0;
     await controller.refreshDiagnostics();
 
     final ViewerDiagnostics? data = controller.diagnostics;
@@ -441,5 +506,9 @@ void main() {
     expect(data.widthPx, 1080);
     expect(data.frames, 12);
     expect(data.modelLoaded, isTrue);
+    expect(controllerNotifications, 0);
+    expect(diagnosticsNotifications, 1);
+    expect(controller.diagnosticsListenable.value, same(data));
+    controller.dispose();
   });
 }

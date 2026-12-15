@@ -32,10 +32,13 @@ class ViewerController extends ChangeNotifier {
   int? _widthPx;
   int? _heightPx;
   ViewerDiagnostics? _diagnostics;
+  final ValueNotifier<ViewerDiagnostics?> diagnosticsListenable =
+      ValueNotifier<ViewerDiagnostics?>(null);
   ViewerAnimationInfo? _animationInfo;
   PieceSnapshot? _pieceSnapshot;
   PieceInfo? _selectedPiece;
   String? _pieceError;
+  String? _loadWarning;
   int _pieceSnapshotGeneration = -1;
   int _loadingPiecesGeneration = -1;
   int _pieceRequestGeneration = 0;
@@ -66,6 +69,7 @@ class ViewerController extends ChangeNotifier {
   PieceSnapshot? get pieceSnapshot => _pieceSnapshot;
   PieceInfo? get selectedPiece => _selectedPiece;
   String? get pieceError => _pieceError;
+  String? get loadWarning => _loadWarning;
 
   ViewerSource? get source => _source;
 
@@ -153,16 +157,21 @@ class ViewerController extends ChangeNotifier {
     _modelInfo = null;
     _modelInfoFuture = null;
     _modelInfoGeneration = generation;
+    _loadWarning = null;
+    _diagnostics = null;
+    diagnosticsListenable.value = null;
     _status = ViewerStatus.loading;
     _clearError();
     _notify();
     try {
+      ViewerLoadResult? loadResult;
       if (source is AssetSource) {
-        await _channel.loadModelAsset(source.assetPath);
+        loadResult = await _channel.loadModelAsset(source.assetPath);
       } else if (source is FileSource) {
-        await _channel.loadModelUri(source.uri, name: source.name);
+        loadResult = await _channel.loadModelUri(source.uri, name: source.name);
       }
       if (_disposed || generation != _loadGeneration) return;
+      _loadWarning = loadResult?.warning;
       _status = ViewerStatus.ready;
       _notify();
       unawaited(refreshDiagnostics());
@@ -410,6 +419,9 @@ class ViewerController extends ChangeNotifier {
     );
   }
 
+  Future<bool> setQualityPreset(String preset) =>
+      _featureAction(() => _channel.setQualityPreset(preset));
+
   Future<bool> setVisualMode(String mode) =>
       _featureAction(() => _channel.setVisualMode(mode));
 
@@ -651,12 +663,13 @@ class ViewerController extends ChangeNotifier {
   Future<void> refreshDiagnostics() async {
     // Tambien se permite tras un error de carga: el engine sigue vivo.
     if (_disposed || _textureId == null) return;
+    final int generation = _loadGeneration;
     try {
       final ViewerDiagnostics snapshot = await _channel.getDiagnostics();
-      if (_disposed) return;
+      if (_disposed || generation != _loadGeneration) return;
       _diagnostics = snapshot;
       _backgroundMode = snapshot.backgroundMode;
-      _notify();
+      diagnosticsListenable.value = snapshot;
     } on FilamentException {
       // El panel es informativo: un fallo al leerlo no debe tapar la vista.
     }
@@ -667,6 +680,7 @@ class ViewerController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     unawaited(_channel.dispose().catchError((Object _) {}));
+    diagnosticsListenable.dispose();
     super.dispose();
   }
 

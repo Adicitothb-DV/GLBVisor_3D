@@ -1,6 +1,7 @@
 package com.glbvisor.glbvisor.viewer
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -61,6 +62,18 @@ class GlbVisorViewerPlugin :
             current?.notifyOpenedIntent(intent)
         }
 
+        fun notifyAppStarted() {
+            current?.session?.onAppForeground()
+        }
+
+        fun notifyAppStopped() {
+            current?.session?.onAppBackground()
+        }
+
+        fun notifyTrimMemory(level: Int) {
+            current?.session?.onTrimMemory(level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        }
+
         private fun ensureNatives() {
             if (nativesLoaded) return
             Utils.init()
@@ -107,7 +120,7 @@ class GlbVisorViewerPlugin :
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null)
         channel = null
-        session?.dispose(null)
+        session?.shutdown()
         session = null
         fileIoExecutor.shutdown()
         context = null
@@ -220,6 +233,7 @@ class GlbVisorViewerPlugin :
             "saveThumbnail" -> saveThumbnail(call, result)
             "deleteThumbnail" -> deleteThumbnail(call, result)
             "setAutoRotate" -> setAutoRotate(call, result)
+            "setQualityPreset" -> setQualityPreset(call, result)
             "animationInfo" -> animationInfo(result)
             "playAnimation" -> playAnimation(call, result)
             "pauseAnimation" -> pauseAnimation(result)
@@ -253,11 +267,10 @@ class GlbVisorViewerPlugin :
             "getDiagnostics" -> getDiagnostics(result)
             "dispose" -> {
                 val active = session
-                session = null
                 if (active == null) {
                     result.success(null)
                 } else {
-                    active.dispose(result)
+                    active.releaseViewer(result)
                 }
             }
 
@@ -582,6 +595,16 @@ class GlbVisorViewerPlugin :
 
         val active = session ?: return notReady(result)
         active.setAutoRotate(enabled, result)
+    }
+
+    private fun setQualityPreset(call: MethodCall, result: MethodChannel.Result) {
+        val value = call.argument<Any?>("preset")
+        val raw = ChannelArgs.text(value)
+            ?: return invalid(result, "preset", "\"auto\", \"high\" o \"saving\"", value)
+        val preset = QualityPreset.fromChannelValue(raw)
+            ?: return invalid(result, "preset", "\"auto\", \"high\" o \"saving\"", value)
+        val active = session ?: return notReady(result)
+        active.setQualityPreset(preset, result)
     }
 
     private fun animationInfo(result: MethodChannel.Result) {

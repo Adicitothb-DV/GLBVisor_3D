@@ -61,7 +61,9 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     private var animator: Animator? = null
     private var animations: List<ModelAnimation> = emptyList()
     private var sourceBuffer: ByteBuffer? = null
+    private var sourceDataReleased = true
     private var loading = false
+    private var resourceLoadStarted = false
     private var stats = ModelStats()
     private var clayMaterialBindings: List<ClayMaterialBinding>? = null
     private var pieces: PieceModel? = null
@@ -116,19 +118,42 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
         val started = try {
             resourceLoader.asyncBeginLoad(created)
         } catch (error: OutOfMemoryError) {
+            try {
+                resourceLoader.asyncCancelLoad()
+                resourceLoadStarted = true
+            } catch (_: Throwable) {
+                // El motor se destruye igualmente abajo.
+            }
             destroyCurrent()
             throw ModelLoadException(
                 ViewerErrorCodes.OUT_OF_MEMORY,
                 "No hay memoria suficiente para cargar el modelo.",
             )
+        } catch (error: Throwable) {
+            try {
+                resourceLoader.asyncCancelLoad()
+                resourceLoadStarted = true
+            } catch (_: Throwable) {
+                // El asset se destruye igualmente abajo.
+            }
+            destroyCurrent()
+            throw error
         }
         if (!started) {
+            try {
+                resourceLoader.asyncCancelLoad()
+                resourceLoadStarted = true
+            } catch (_: Throwable) {
+                // El asset se destruye igualmente abajo.
+            }
             destroyCurrent()
             throw ModelLoadException(
                 ViewerErrorCodes.LOAD_FAILED,
                 "El GLB referencia recursos que no se pueden cargar.",
             )
         }
+        sourceDataReleased = false
+        resourceLoadStarted = true
         loading = true
     }
 
@@ -182,6 +207,9 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
         // Primero se sueltan los datos de origen, despues se mide el modelo.
         current.releaseSourceData()
         sourceBuffer = null
+        sourceDataReleased = true
+        resourceLoader.evictResourceData()
+        resourceLoadStarted = false
         stats = stats.copy(
             loadProgress = 1f,
             entities = current.entities.size,
@@ -343,6 +371,14 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
             }
             loading = false
         }
+        if (resourceLoadStarted) {
+            resourceLoader.evictResourceData()
+            resourceLoadStarted = false
+        }
+        if (!sourceDataReleased) {
+            current.releaseSourceData()
+            sourceDataReleased = true
+        }
         try {
             scene.removeEntities(current.entities)
         } catch (_: Throwable) {
@@ -355,11 +391,6 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
 
     fun destroy() {
         destroyCurrent()
-        try {
-            resourceLoader.evictResourceData()
-        } catch (_: Throwable) {
-            // Ignorar: el engine se destruye despues.
-        }
         resourceLoader.destroy()
         assetLoader.destroy()
         materialProvider.destroy()

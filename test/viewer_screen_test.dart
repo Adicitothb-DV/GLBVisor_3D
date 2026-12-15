@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glbvisor/app/routes.dart';
 import 'package:glbvisor/core/theme/app_theme.dart';
 import 'package:glbvisor/features/viewer/data/scene_settings.dart';
 import 'package:glbvisor/features/viewer/data/viewer_source.dart';
@@ -17,6 +20,7 @@ Future<void> _pumpViewer(
   String? failingMethod,
   bool animatedModel = false,
   bool piecesModel = false,
+  bool heavyModel = false,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   tester.view.physicalSize = size;
@@ -49,6 +53,16 @@ Future<void> _pumpViewer(
     }
     if (call.method == 'createViewer' || call.method == 'setTextureSource') {
       return 7;
+    }
+    if (call.method == 'loadModelAsset' || call.method == 'loadModelUri') {
+      return <String, Object?>{
+        'heavyModel': heavyModel,
+        'warning': heavyModel
+            ? 'Este modelo es pesado; se abrió inicialmente en calidad Ahorro.'
+            : null,
+        'fileSizeBytes': heavyModel ? 157286401 : 1024,
+        'triangles': heavyModel ? 2000001 : 500,
+      };
     }
     if (call.method == 'getDiagnostics') {
       return <String, Object>{
@@ -150,6 +164,7 @@ Future<void> _pumpViewer(
     MaterialApp(
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
+      navigatorObservers: <NavigatorObserver>[appRouteObserver],
       home: const ViewerScreen(
         source: AssetSource('assets/models/test.glb'),
       ),
@@ -181,6 +196,55 @@ Future<void> _ensureMenuGroupVisible(
 }
 
 void main() {
+  testWidgets('avisa cuando el modelo requiere calidad Ahorro', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(tester, heavyModel: true);
+
+    expect(
+      find.text(
+        'Este modelo es pesado; se abrió inicialmente en calidad Ahorro.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('el polling de diagnostico se detiene al cubrir el visor', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    await tester.tap(find.byTooltip('Diagnóstico'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    final int readsBeforeNavigation = calls
+        .where((String call) => call == 'getDiagnostics')
+        .length;
+
+    final NavigatorState navigator = tester.state<NavigatorState>(
+      find.byType(Navigator),
+    );
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (BuildContext context) => const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    final int readsWhenCovered = calls
+        .where((String call) => call == 'getDiagnostics')
+        .length;
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(readsWhenCovered, greaterThanOrEqualTo(readsBeforeNavigation));
+    expect(
+      calls.where((String call) => call == 'getDiagnostics').length,
+      readsWhenCovered,
+    );
+  });
+
   testWidgets('sin animaciones no muestra controles ni hace polling', (
     WidgetTester tester,
   ) async {

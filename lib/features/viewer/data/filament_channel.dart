@@ -40,6 +40,41 @@ class FilamentException implements Exception {
   String toString() => 'FilamentException($code): $message';
 }
 
+class ViewerLoadResult {
+  const ViewerLoadResult({
+    this.heavyModel = false,
+    this.warning,
+    this.fileSizeBytes = 0,
+    this.triangles = 0,
+  });
+
+  factory ViewerLoadResult.fromValue(Object? value) {
+    if (value == null) return const ViewerLoadResult();
+    if (value is! Map<Object?, Object?> ||
+        value['heavyModel'] is! bool ||
+        value['fileSizeBytes'] is! num ||
+        value['triangles'] is! num ||
+        (value['warning'] != null && value['warning'] is! String)) {
+      throw const FormatException('El resultado de carga del modelo no es válido.');
+    }
+    final Object? rawWarning = value['warning'];
+    final String? warning = rawWarning is String && rawWarning.trim().isNotEmpty
+        ? rawWarning.trim()
+        : null;
+    return ViewerLoadResult(
+      heavyModel: value['heavyModel']! as bool,
+      warning: warning,
+      fileSizeBytes: (value['fileSizeBytes']! as num).toInt(),
+      triangles: (value['triangles']! as num).toInt(),
+    );
+  }
+
+  final bool heavyModel;
+  final String? warning;
+  final int fileSizeBytes;
+  final int triangles;
+}
+
 /// Estado interno del visor nativo. Se usa solo en el panel de diagnostico
 /// temporal de la pantalla "Viewer Test".
 class ViewerDiagnostics {
@@ -102,6 +137,16 @@ class ViewerDiagnostics {
     this.backgroundReadAlpha = -1,
     this.cameraInputEventsPerSecond = 0,
     this.gestureFramesPerSecond = 0,
+    this.frameTimeAverageMs = 0,
+    this.frameTimeP95Ms = 0,
+    this.idleFrameCallbacks = 0,
+    this.modelLoadTimeMs = 0,
+    this.nativeHeapAllocatedBytes = 0,
+    this.qualityPreset = 'auto',
+    this.qualityScale = 1,
+    this.heavyModel = false,
+    this.modelFileSizeBytes = 0,
+    this.modelTriangles = 0,
   });
 
   factory ViewerDiagnostics.fromMap(Map<Object?, Object?> map) {
@@ -167,6 +212,16 @@ class ViewerDiagnostics {
       backgroundReadAlpha: _int(map['backgroundReadAlpha'], fallback: -1),
       cameraInputEventsPerSecond: _int(map['cameraInputEventsPerSecond']),
       gestureFramesPerSecond: _int(map['gestureFramesPerSecond']),
+      frameTimeAverageMs: _double(map['frameTimeAverageMs']),
+      frameTimeP95Ms: _double(map['frameTimeP95Ms']),
+      idleFrameCallbacks: _int(map['idleFrameCallbacks']),
+      modelLoadTimeMs: _int(map['modelLoadTimeMs']),
+      nativeHeapAllocatedBytes: _int(map['nativeHeapAllocatedBytes']),
+      qualityPreset: _text(map['qualityPreset'], 'auto'),
+      qualityScale: _double(map['qualityScale'], fallback: 1),
+      heavyModel: _bool(map['heavyModel']),
+      modelFileSizeBytes: _int(map['modelFileSizeBytes']),
+      modelTriangles: _int(map['modelTriangles']),
     );
   }
 
@@ -253,6 +308,16 @@ class ViewerDiagnostics {
   final int backgroundReadAlpha;
   final int cameraInputEventsPerSecond;
   final int gestureFramesPerSecond;
+  final double frameTimeAverageMs;
+  final double frameTimeP95Ms;
+  final int idleFrameCallbacks;
+  final int modelLoadTimeMs;
+  final int nativeHeapAllocatedBytes;
+  final String qualityPreset;
+  final double qualityScale;
+  final bool heavyModel;
+  final int modelFileSizeBytes;
+  final int modelTriangles;
 
   /// Color de limpieza que recibio el lado nativo, como #AARRGGBB.
   String get clearColorHex =>
@@ -265,7 +330,8 @@ class ViewerDiagnostics {
   static int _int(Object? value, {int fallback = 0}) =>
       value is num ? value.toInt() : fallback;
 
-  static double _double(Object? value) => value is num ? value.toDouble() : 0;
+  static double _double(Object? value, {double fallback = 0}) =>
+      value is num ? value.toDouble() : fallback;
   static double? _nullableDouble(Object? value) =>
       value is num ? value.toDouble() : null;
 
@@ -335,11 +401,19 @@ class FilamentChannel {
   }
 
   /// Carga un GLB del telefono. Los bytes no pasan por el canal.
-  Future<void> loadModelUri(String uri, {String? name}) {
-    return _invoke<void>('loadModelUri', <String, Object?>{
+  Future<ViewerLoadResult> loadModelUri(String uri, {String? name}) async {
+    final Object? result = await _invokeRaw('loadModelUri', <String, Object?>{
       'uri': uri,
       if (name != null) 'name': name,
     });
+    try {
+      return ViewerLoadResult.fromValue(result);
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.loadFailed,
+        'La respuesta de carga del modelo no es válida: ${error.message}',
+      );
+    }
   }
 
   Future<ModelInfo> modelInfo() async {
@@ -473,16 +547,31 @@ class FilamentChannel {
     });
   }
 
-  Future<void> loadModelAsset(String assetPath) {
-    return _invoke<void>('loadModelAsset', <String, Object?>{
+  Future<ViewerLoadResult> loadModelAsset(String assetPath) async {
+    final Object? result = await _invokeRaw('loadModelAsset', <String, Object?>{
       'assetPath': assetPath,
     });
+    try {
+      return ViewerLoadResult.fromValue(result);
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.loadFailed,
+        'La respuesta de carga del modelo no es válida: ${error.message}',
+      );
+    }
   }
 
   Future<void> setAutoRotate(bool enabled) {
     return _invoke<void>('setAutoRotate', <String, Object?>{
       'enabled': enabled,
     });
+  }
+
+  Future<void> setQualityPreset(String preset) {
+    return _invoke<void>(
+      'setQualityPreset',
+      <String, Object?>{'preset': preset},
+    );
   }
 
   Future<ViewerAnimationInfo> animationInfo() async {

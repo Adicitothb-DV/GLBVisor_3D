@@ -78,6 +78,55 @@ jobs:
       - name: Build APK
         run: flutter build apk --release --split-per-abi
 
+      - name: Report APK sizes and 16 KB alignment (non-blocking)
+        continue-on-error: true
+        shell: bash
+        run: |
+          echo "### APK sizes and 16 KB alignment" >> "$GITHUB_STEP_SUMMARY"
+          echo "This report is informational and does not block the build." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| APK | Size | 16 KB alignment |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | ---: | --- |" >> "$GITHUB_STEP_SUMMARY"
+
+          zipalign_bin="$(command -v zipalign || true)"
+          if [ -z "$zipalign_bin" ] && [ -n "${ANDROID_HOME:-}" ]; then
+            for candidate in "$ANDROID_HOME"/build-tools/*/zipalign; do
+              if [ -x "$candidate" ]; then
+                zipalign_bin="$candidate"
+              fi
+            done
+          fi
+          supports_16k=false
+          if [ -n "$zipalign_bin" ] &&
+            "$zipalign_bin" -h 2>&1 | grep -q -- '-P'; then
+            supports_16k=true
+          fi
+
+          found_apk=false
+          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+            [ -f "$apk" ] || continue
+            found_apk=true
+            size="$(du -h "$apk" | cut -f1)"
+            alignment="SKIP (zipalign -P 16 unavailable)"
+            if [ "$supports_16k" = true ]; then
+              if output="$("$zipalign_bin" -c -P 16 -v 4 "$apk" 2>&1)"; then
+                alignment="PASS"
+              else
+                alignment="FAIL"
+                echo "::warning file=$apk::16 KB zip alignment check failed: $output"
+              fi
+            fi
+            echo "| \`$(basename "$apk")\` | $size | $alignment |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          if [ "$found_apk" = false ]; then
+            echo "No release APKs were found to inspect." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$supports_16k" = false ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "The runner's zipalign does not support \`-P 16\`; alignment was not checked." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Prepare APK files
         run: |
           mkdir -p dist

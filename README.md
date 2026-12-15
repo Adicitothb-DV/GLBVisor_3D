@@ -31,15 +31,18 @@ conexión de red para usarla.
   bucle; los controles aparecen solo cuando el modelo contiene animaciones.
 - Panel de diagnóstico para inspeccionar el render y ejecutar controles
   temporales de diagnóstico (por ejemplo, medición de píxeles, iluminación y
-  culling).
+  culling), con tiempos de frame promedio/p95, callbacks en reposo, carga del
+  modelo, heap nativo aproximado, entradas de cámara y calidad actual.
 - Temas claro y oscuro, diseño Material 3, fuente Inter, animaciones de inicio
   y respeto por las áreas seguras del dispositivo.
 - Iconos Phosphor con pesos seleccionables a través del catálogo semántico
   `AppIcons`; el estilo actual es Regular.
 
-**Aún no implementado:** gestos para orbitar/desplazar/zoom y Ajustes
-funcionales. El visor ya incluye caja envolvente, dimensiones, unidades y
-vistas predefinidas. La pantalla de Ajustes es actualmente un marcador.
+**Aún no implementado:** Ajustes funcionales. Los gestos de cámara permiten
+orbitar, desplazar y acercar/alejar el modelo; mientras se interactúa, el
+renderizador reduce temporalmente la calidad y reanuda el auto-giro al soltar.
+El visor también incluye caja envolvente, dimensiones, unidades y vistas
+predefinidas. La pantalla de Ajustes es actualmente un marcador.
 
 ## Arquitectura
 
@@ -70,11 +73,18 @@ El plugin local `GlbVisorViewerPlugin` expone el visor por el MethodChannel.
 `ViewerSession` separa las responsabilidades: el hilo principal gestiona la
 superficie de Flutter, `glbvisor-render` es dueño de los objetos de Filament y
 un executor de IO lee y valida los archivos. `Choreographer` solicita frames
-bajo demanda mientras hay cambios, una carga en curso, reproducción de
-animación o auto-giro; en pausa no se producen frames adicionales.
+bajo demanda mientras hay cambios, una carga en curso, un gesto de cámara,
+reproducción de animación o auto-giro; en pausa no se producen frames
+adicionales. La calidad Auto ajusta resolución y MSAA en ventanas de 120
+frames, y la calidad se reduce durante gestos/animaciones y se restaura al
+terminar el movimiento. El `Engine` se reutiliza al abrir otros modelos en
+primer plano y se libera por presión de memoria o tras 60 segundos en segundo
+plano; el render se pausa mientras la app está en segundo plano.
 
 `ModelLoader` usa gltfio para cargar los modelos de forma asíncrona y
-obtiene de su `Animator` los nombres y duraciones de las animaciones.
+obtiene de su `Animator` los nombres y duraciones de las animaciones. Modelos
+de más de 150 MB o 2 millones de triángulos muestran un aviso y comienzan en
+calidad Ahorro.
 `ViewerFraming` centra y escala automáticamente el modelo para encuadrarlo.
 La escena usa una luz direccional e iluminación IBL; si no se puede cargar el
 entorno KTX, se aplica una alternativa de armónicos esféricos. MSAA se usa
@@ -161,9 +171,30 @@ flutter build apk --release --split-per-abi
   dependencias, ejecuta `flutter analyze` y construye APKs release separados
   para `armeabi-v7a`, `arm64-v8a` y `x86_64`. Los resultados se publican como
   artifacts de Actions y se conservan durante 14 días. Para la mayoría de los
-  teléfonos Android de 64 bits, descarga el artifact `arm64-v8a`.
+  teléfonos Android de 64 bits, descarga el artifact `arm64-v8a`. El resumen
+  del job informa el tamaño de cada APK y comprueba la alineación de 16 KB
+  cuando el `zipalign` del runner admite `-P 16`; este paso es informativo y no
+  bloquea el build.
 - **Bootstrap Android** es manual. Se usa solo cuando falta la plataforma
   Android o cuando se necesita volver a aplicar el overlay.
+
+### Minificación R8 de release
+
+`tool/apply_android_overlay.py` activa `isMinifyEnabled = true` y
+`isShrinkResources = true` en `android/app/build.gradle.kts`, y copia
+`tool/android_overlay/app/proguard-rules.pro` para preservar Filament/gltfio,
+el plugin local y los metadatos de Kotlin necesarios.
+
+Si un APK release minificado no abre, desactiva ambas opciones en
+`android/app/build.gradle.kts`:
+
+```kotlin
+isMinifyEnabled = false
+isShrinkResources = false
+```
+
+Vuelve a generar el APK con `flutter build apk --release --split-per-abi`.
+El workflow **Bootstrap Android** vuelve a habilitar R8 al aplicar el overlay.
 
 ## Licencias de recursos
 

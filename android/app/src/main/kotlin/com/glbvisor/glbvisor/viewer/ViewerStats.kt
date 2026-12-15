@@ -56,6 +56,16 @@ internal data class ViewerStats(
     val backgroundReadAlpha: Int,
     val cameraInputEventsPerSecond: Int,
     val gestureFramesPerSecond: Int,
+    val frameTimeAverageMs: Double,
+    val frameTimeP95Ms: Double,
+    val idleFrameCallbacks: Long,
+    val modelLoadTimeMs: Long,
+    val nativeHeapAllocatedBytes: Long,
+    val qualityPreset: String,
+    val qualityScale: Float,
+    val heavyModel: Boolean,
+    val modelFileSizeBytes: Long,
+    val modelTriangles: Long,
 ) {
     companion object {
         /** Debe coincidir con FILAMENT_VERSION de tool/apply_android_overlay.py. */
@@ -121,6 +131,16 @@ internal data class ViewerStats(
         "backgroundReadAlpha" to backgroundReadAlpha,
         "cameraInputEventsPerSecond" to cameraInputEventsPerSecond,
         "gestureFramesPerSecond" to gestureFramesPerSecond,
+        "frameTimeAverageMs" to frameTimeAverageMs,
+        "frameTimeP95Ms" to frameTimeP95Ms,
+        "idleFrameCallbacks" to idleFrameCallbacks,
+        "modelLoadTimeMs" to modelLoadTimeMs,
+        "nativeHeapAllocatedBytes" to nativeHeapAllocatedBytes,
+        "qualityPreset" to qualityPreset,
+        "qualityScale" to qualityScale.toDouble(),
+        "heavyModel" to heavyModel,
+        "modelFileSizeBytes" to modelFileSizeBytes,
+        "modelTriangles" to modelTriangles,
     )
 }
 

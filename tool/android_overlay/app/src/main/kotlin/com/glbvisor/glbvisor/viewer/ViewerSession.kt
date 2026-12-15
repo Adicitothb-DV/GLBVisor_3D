@@ -5,8 +5,10 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.google.android.filament.Engine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.util.concurrent.Executors
@@ -31,6 +33,7 @@ internal class ViewerSession(
         private const val TAG = "GlbVisor"
         const val SOURCE_PRODUCER = "producer"
         const val SOURCE_SURFACE_TEXTURE = "surfaceTexture"
+        private const val ENGINE_BACKGROUND_TIMEOUT_MS = 60_000L
 
         /** Pruebas de aislamiento aceptadas por el canal. */
         val PROBES = setOf(
@@ -95,8 +98,22 @@ internal class ViewerSession(
 
     @Volatile
     private var renderer: FilamentRenderer? = null
+    @Volatile
+    private var engine: Engine? = null
     private var textureId: Long = -1L
+    @Volatile
     private var disposed = false
+    @Volatile
+    private var appForeground = true
+    private val engineLifetime = EngineLifetimeStateMachine()
+    private var engineExpiry: Runnable? = null
+    @Volatile
+    private var qualityPreset = QualityPreset.AUTO
+    private var clearColorArgb = 0xFF000000.toInt()
+    private var backgroundMode = ViewerBackground.TRANSPARENT
+    private var msaaEnabled = true
+    @Volatile
+    private var lifecycleError: String? = null
 
     private var pendingCreate: MethodChannel.Result? = null
     private var pendingLoad: MethodChannel.Result? = null
@@ -119,7 +136,14 @@ internal class ViewerSession(
             }
             val width = producer.width
             val height = producer.height
-            renderHandler.post { renderer?.onSurfaceAvailable(surface, width, height) }
+            renderHandler.post {
+                val active = renderer
+                if (active != null) {
+                    active.onSurfaceAvailable(surface, width, height)
+                } else {
+                    slot?.let { startRenderer(it, null) }
+                }
+            }
         }
 
         override fun onSurfaceCleanup() {
@@ -178,7 +202,17 @@ internal class ViewerSession(
             return
         }
         if (slot != null) {
-            result.success(textureId)
+            if (renderer == null && pendingCreate == null) {
+                this.widthPx = max(1, widthPx)
+                this.heightPx = max(1, heightPx)
+                this.clearColorArgb = clearColorArgb
+                this.backgroundMode = backgroundMode
+                this.msaaEnabled = msaaEnabled
+                pendingCreate = result
+                startRenderer(slot!!, result)
+            } else {
+                result.success(textureId)
+            }
             return
         }
         if (pendingCreate != null) {
@@ -188,6 +222,9 @@ internal class ViewerSession(
 
         this.widthPx = max(1, widthPx)
         this.heightPx = max(1, heightPx)
+        this.clearColorArgb = clearColorArgb
+        this.backgroundMode = backgroundMode
+        this.msaaEnabled = msaaEnabled
         val created = try {
             createSlot(SOURCE_PRODUCER, this.widthPx, this.heightPx)
         } catch (error: Throwable) {
@@ -202,20 +239,34 @@ internal class ViewerSession(
         slot = created
         textureId = created.textureId
         pendingCreate = result
+        startRenderer(created, result)
+    }
 
+    private fun startRenderer(created: SurfaceSlot, result: MethodChannel.Result?) {
         renderHandler.post {
             try {
+                val activeEngine = engine ?: Engine.create().also {
+                    engine = it
+                    engineLifetime.onEngineCreated()
+                }
                 val rendererInstance = FilamentRenderer(
                     context = context.applicationContext,
+                    engine = activeEngine,
                     flutterAssets = flutterAssets,
                     widthPx = widthPx,
                     heightPx = heightPx,
                     clearColorArgb = clearColorArgb,
                     backgroundMode = backgroundMode,
                     msaaRequested = msaaEnabled,
+                    qualityPreset = qualityPreset,
                 )
                 renderer = rendererInstance
+                if (!appForeground) rendererInstance.setRenderingEnabled(false)
+                lifecycleError = null
                 rendererInstance.onSurfaceAvailable(created.surface, widthPx, heightPx)
+                if (result == null) {
+                    currentModelSource?.let(::reloadRetainedModel)
+                }
                 mainHandler.post {
                     val callback = pendingCreate
                     pendingCreate = null
@@ -224,11 +275,15 @@ internal class ViewerSession(
             } catch (error: Throwable) {
                 Log.e(TAG, "No se pudo crear Filament", error)
                 val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                destroyEngineResources()
+                lifecycleError = message
                 mainHandler.post {
                     val callback = pendingCreate
                     pendingCreate = null
-                    if (slot === created) slot = null
-                    created.release()
+                    if (slot === created && result != null) {
+                        slot = null
+                        created.release()
+                    }
                     callback?.error(ViewerErrorCodes.ENGINE_ERROR, message, null)
                 }
             }
@@ -375,6 +430,20 @@ internal class ViewerSession(
                 return@execute
             }
 
+            val fileSizeBytes = buffer.remaining().toLong()
+            val modelInfo = try {
+                GlbModelInfoParser.parse(
+                    buffer = buffer.duplicate(),
+                    name = source.label.substringAfterLast('/'),
+                    fileSizeBytes = fileSizeBytes,
+                )
+            } catch (error: OutOfMemoryError) {
+                Log.w(TAG, "No se pudo estimar el modelo antes de cargar por falta de memoria", error)
+                null
+            } catch (error: Throwable) {
+                Log.w(TAG, "No se pudo estimar el modelo antes de cargar", error)
+                null
+            }
             if (loadToken !== token || disposed) return@execute
             renderHandler.post {
                 if (loadToken !== token || disposed) return@post
@@ -387,13 +456,33 @@ internal class ViewerSession(
                 }
                 active.startLoad(buffer, object : LoadListener {
                     override fun onReady() {
-                        mainHandler.post { finishLoad(token, null, null) }
+                        val heavy = HeavyModelThresholds.isHeavy(
+                            fileSizeBytes,
+                            modelInfo?.triangles ?: 0L,
+                        )
+                        val warning = if (heavy) {
+                            "Este modelo es pesado; se abrió inicialmente en calidad Ahorro."
+                        } else {
+                            null
+                        }
+                        val summary = mapOf(
+                            "heavyModel" to heavy,
+                            "warning" to warning,
+                            "fileSizeBytes" to fileSizeBytes,
+                            "triangles" to (modelInfo?.triangles ?: 0L),
+                        )
+                        mainHandler.post {
+                            if (modelInfo != null && loadToken === token) {
+                                modelInfoCache[source.cacheKey] = modelInfo
+                            }
+                            finishLoad(token, null, null, summary)
+                        }
                     }
 
                     override fun onError(code: String, message: String) {
                         mainHandler.post { finishLoad(token, code, message) }
                     }
-                })
+                }, fileSizeBytes, modelInfo?.triangles ?: 0L)
             }
         }
     }
@@ -482,6 +571,29 @@ internal class ViewerSession(
         }
         renderHandler.post { renderer?.setAutoRotate(enabled) }
         result.success(null)
+    }
+
+    fun setQualityPreset(preset: QualityPreset, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerró.", null)
+            return
+        }
+        qualityPreset = preset
+        renderHandler.post {
+            try {
+                renderer?.setQualityPreset(preset)
+                mainHandler.post { result.success(null) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.ENGINE_ERROR,
+                        "No se pudo cambiar la calidad: ${error.javaClass.simpleName}: " +
+                            (error.message ?: "sin detalle"),
+                        null,
+                    )
+                }
+            }
+        }
     }
 
     fun playAnimation(index: Int, result: MethodChannel.Result) {
@@ -881,6 +993,7 @@ internal class ViewerSession(
                     "viewerCreated" to false,
                     "filamentVersion" to ViewerStats.FILAMENT_VERSION,
                     "surfaceSource" to source,
+                    "lastError" to lifecycleError,
                 )
             } else {
                 snapshot.toMap(source)
@@ -890,20 +1003,25 @@ internal class ViewerSession(
     }
 
     fun dispose(result: MethodChannel.Result?) {
+        releaseViewer(result)
+    }
+
+    fun releaseViewer(result: MethodChannel.Result?) {
         if (disposed) {
             result?.success(null)
             return
         }
-        disposed = true
         loadToken = null
-        pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "El visor se cerro.", null)
+        pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "El visor se cerró.", null)
         pendingLoad = null
         pendingModelInfo.values.flatten().forEach {
-            it.error(ViewerErrorCodes.MODEL_INFO_FAILED, "El visor se cerro.", null)
+            it.error(ViewerErrorCodes.MODEL_INFO_FAILED, "El visor se cerró.", null)
         }
         pendingModelInfo.clear()
-        pendingCreate?.error(ViewerErrorCodes.ENGINE_ERROR, "El visor se cerro.", null)
+        pendingCreate?.error(ViewerErrorCodes.ENGINE_ERROR, "El visor se cerró.", null)
         pendingCreate = null
+        currentModelSource = null
+        modelInfoCache.clear()
 
         val current = slot
         slot = null
@@ -914,24 +1032,198 @@ internal class ViewerSession(
         }
 
         renderHandler.post {
-            renderer?.destroy()
+            var teardownError: Throwable? = null
+            try {
+                renderer?.destroy()
+            } catch (error: Throwable) {
+                teardownError = error
+                Log.e(TAG, "No se pudo cerrar el renderer", error)
+            }
             renderer = null
-            renderThread.quitSafely()
+            if (teardownError != null) {
+                destroyEngineResources()
+            }
             mainHandler.post {
                 current?.release()
-                ioExecutor.shutdown()
-                result?.success(null)
+                val error = teardownError
+                if (error == null) {
+                    result?.success(null)
+                } else {
+                    result?.error(
+                        ViewerErrorCodes.ENGINE_ERROR,
+                        "No se pudo liberar el visor: ${error.javaClass.simpleName}: " +
+                            (error.message ?: "sin detalle"),
+                        null,
+                    )
+                }
             }
         }
     }
 
-    private fun finishLoad(token: Any, error: String?, message: String?) {
+    fun onAppBackground() {
+        if (disposed) return
+        appForeground = false
+        engineExpiry?.let(mainHandler::removeCallbacks)
+        engineLifetime.onBackground()
+        renderHandler.post { renderer?.setRenderingEnabled(false) }
+        val expiry = Runnable {
+            engineExpiry = null
+            if (engineLifetime.onTimeout()) {
+                cancelPendingLoadForEngineRelease()
+                renderHandler.post { destroyEngineResources() }
+            }
+        }
+        engineExpiry = expiry
+        mainHandler.postDelayed(expiry, ENGINE_BACKGROUND_TIMEOUT_MS)
+    }
+
+    fun onAppForeground() {
+        if (disposed) return
+        appForeground = true
+        engineExpiry?.let(mainHandler::removeCallbacks)
+        engineExpiry = null
+        engineLifetime.onForeground()
+        renderHandler.post {
+            val current = slot
+            val active = renderer
+            if (active == null && current != null) {
+                startRenderer(current, null)
+            } else {
+                active?.setRenderingEnabled(true)
+            }
+        }
+    }
+
+    fun onTrimMemory(uiHiddenOrWorse: Boolean) {
+        if (!engineLifetime.onTrimMemory(uiHiddenOrWorse)) return
+        engineExpiry?.let(mainHandler::removeCallbacks)
+        engineExpiry = null
+        cancelPendingLoadForEngineRelease()
+        renderHandler.post { destroyEngineResources() }
+    }
+
+    private fun cancelPendingLoadForEngineRelease() {
+        val callback = pendingLoad ?: return
+        loadToken = null
+        pendingLoad = null
+        currentModelSource = null
+        callback.error(
+            ViewerErrorCodes.LOAD_CANCELLED,
+            "La carga se canceló al liberar el motor por presión de memoria.",
+            null,
+        )
+    }
+
+    fun shutdown() {
+        if (disposed) return
+        disposed = true
+        engineExpiry?.let(mainHandler::removeCallbacks)
+        engineExpiry = null
+        loadToken = null
+        pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "El visor se cerró.", null)
+        pendingLoad = null
+        pendingModelInfo.values.flatten().forEach {
+            it.error(ViewerErrorCodes.MODEL_INFO_FAILED, "El visor se cerró.", null)
+        }
+        pendingModelInfo.clear()
+        pendingCreate?.error(ViewerErrorCodes.ENGINE_ERROR, "El visor se cerró.", null)
+        pendingCreate = null
+        currentModelSource = null
+        modelInfoCache.clear()
+        val current = slot
+        slot = null
+        renderHandler.post {
+            destroyEngineResources()
+            renderThread.quitSafely()
+            mainHandler.post {
+                current?.release()
+                ioExecutor.shutdownNow()
+            }
+        }
+    }
+
+    private fun destroyEngineResources() {
+        var teardownError: Throwable? = null
+        try {
+            renderer?.destroy()
+        } catch (error: Throwable) {
+            teardownError = error
+            Log.e(TAG, "No se pudo cerrar el renderer antes del Engine", error)
+        }
+        renderer = null
+        try {
+            engine?.destroy()
+        } catch (error: Throwable) {
+            if (teardownError == null) teardownError = error
+            Log.e(TAG, "No se pudo destruir el Engine", error)
+        }
+        engine = null
+        engineLifetime.onEngineDestroyed()
+        lifecycleError = teardownError?.let {
+            "${ViewerErrorCodes.ENGINE_ERROR}: No se pudo liberar Filament: " +
+                "${it.javaClass.simpleName}: ${it.message ?: "sin detalle"}"
+        }
+    }
+
+    private fun reloadRetainedModel(source: ModelSource) {
+        val token = Any()
+        loadToken = token
+        ioExecutor.execute {
+            val buffer = try {
+                source.prepare(context.applicationContext, flutterAssets)
+            } catch (error: Throwable) {
+                lifecycleError = "${ViewerErrorCodes.READ_FAILED}: " +
+                    "${error.javaClass.simpleName}: ${error.message ?: "sin detalle"}"
+                Log.e(TAG, "No se pudo restaurar el modelo tras liberar el Engine", error)
+                return@execute
+            }
+            val sizeBytes = buffer.remaining().toLong()
+            val info = try {
+                GlbModelInfoParser.parse(
+                    buffer.duplicate(),
+                    source.label.substringAfterLast('/'),
+                    sizeBytes,
+                )
+            } catch (error: Throwable) {
+                Log.w(TAG, "No se pudieron recuperar las métricas del modelo", error)
+                null
+            }
+            renderHandler.post {
+                if (disposed || loadToken !== token) return@post
+                val active = renderer ?: return@post
+                active.startLoad(
+                    buffer,
+                    object : LoadListener {
+                        override fun onReady() {
+                            lifecycleError = null
+                            if (info != null) modelInfoCache[source.cacheKey] = info
+                            loadToken = null
+                        }
+
+                        override fun onError(code: String, message: String) {
+                            lifecycleError = "$code: $message"
+                            loadToken = null
+                        }
+                    },
+                    sizeBytes,
+                    info?.triangles ?: 0L,
+                )
+            }
+        }
+    }
+
+    private fun finishLoad(
+        token: Any,
+        error: String?,
+        message: String?,
+        successValue: Any? = null,
+    ) {
         if (loadToken !== token) return
         loadToken = null
         val callback = pendingLoad ?: return
         pendingLoad = null
         if (error == null) {
-            callback.success(null)
+            callback.success(successValue)
         } else {
             callback.error(error, message ?: "Error desconocido.", null)
         }
