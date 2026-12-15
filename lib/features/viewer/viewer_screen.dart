@@ -317,13 +317,20 @@ class _ViewerScreenState extends State<ViewerScreen>
       }
       if (existing == null || existing.thumbnailPath != null) return;
 
-      final Uint8List png = await _capturePng(thumbnailSize: 256);
+      String? captureWarning;
+      final Uint8List png = await _capturePng(
+        thumbnailSize: 256,
+        onCaptureWarning: (String warning) => captureWarning = warning,
+      );
       if (!mounted || generation != _controller.loadGeneration) return;
       final String path = await _controller.saveThumbnail(
         png: png,
         uri: source.uri,
       );
       await recentsController.setThumbnailPath(source.uri, path);
+      if (captureWarning != null && mounted) {
+        _showProbeMessage(captureWarning!);
+      }
     } on FilamentException catch (error) {
       if (mounted && generation == _controller.loadGeneration) {
         _showProbeMessage('${error.code}: ${error.message}');
@@ -1279,7 +1286,10 @@ class _ViewerScreenState extends State<ViewerScreen>
   Future<void> _captureScreenshot() async {
     if (!_controller.isModelReady) return;
     try {
-      final Uint8List png = await _capturePng();
+      String? captureWarning;
+      final Uint8List png = await _capturePng(
+        onCaptureWarning: (String warning) => captureWarning = warning,
+      );
       if (!mounted) return;
       final String fileName = captureFileName(
         _source.title,
@@ -1302,7 +1312,14 @@ class _ViewerScreenState extends State<ViewerScreen>
             duration: const Duration(seconds: 8),
             content: Row(
               children: <Widget>[
-                const Expanded(child: Text('Captura guardada')),
+                Expanded(
+                  child: Text(
+                    captureWarning == null
+                        ? 'Captura guardada'
+                        : 'Captura guardada usando la textura renderizada; '
+                              'falló la lectura del framebuffer.',
+                  ),
+                ),
                 TextButton(
                   onPressed: () => unawaited(_showCapturePreview(png)),
                   child: const Text('Ver'),
@@ -1359,8 +1376,14 @@ class _ViewerScreenState extends State<ViewerScreen>
     );
   }
 
-  Future<Uint8List> _capturePng({int? thumbnailSize}) async {
-    final ui.Image image = await _captureRenderedImage();
+  Future<Uint8List> _capturePng({
+    int? thumbnailSize,
+    ValueChanged<String>? onCaptureWarning,
+  }) async {
+    final ui.Image image = await _captureRenderedImage(
+      maxPixelDimension: thumbnailSize == null ? null : thumbnailSize * 2,
+      onCaptureWarning: onCaptureWarning,
+    );
     try {
       if (thumbnailSize != null) {
         return _encodeThumbnail(image, thumbnailSize);
@@ -1375,9 +1398,18 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
   }
 
-  Future<ui.Image> _captureRenderedImage() async {
+  Future<ui.Image> _captureRenderedImage({
+    int? maxPixelDimension,
+    ValueChanged<String>? onCaptureWarning,
+  }) async {
     await WidgetsBinding.instance.endOfFrame;
-    final CapturedFrame nativeFrame = await _controller.capturePixels();
+    CapturedFrame? nativeFrame;
+    Exception? nativeCaptureError;
+    try {
+      nativeFrame = await _controller.capturePixels();
+    } on Exception catch (error) {
+      nativeCaptureError = error;
+    }
     await WidgetsBinding.instance.endOfFrame;
     final BuildContext? boundaryContext = _captureBoundaryKey.currentContext;
     final RenderObject? renderObject = boundaryContext?.findRenderObject();
@@ -1387,9 +1419,24 @@ class _ViewerScreenState extends State<ViewerScreen>
       throw StateError('El área del visor todavía no está lista para capturar.');
     }
 
-    final ui.Image image = await renderObject.toImage(
-      pixelRatio: MediaQuery.devicePixelRatioOf(context),
+    final double pixelRatio = capturePixelRatio(
+      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+      logicalWidth: renderObject.size.width,
+      logicalHeight: renderObject.size.height,
+      maxPixelDimension: maxPixelDimension,
     );
+    final ui.Image image = await renderObject.toImage(
+      pixelRatio: pixelRatio,
+    );
+    if (nativeFrame == null) {
+      if (nativeCaptureError != null) {
+        onCaptureWarning?.call(
+          'No se pudo leer el framebuffer; se usó la textura renderizada '
+          'para la captura: $nativeCaptureError',
+        );
+      }
+      return image;
+    }
     var imageDisposed = false;
     try {
       final ByteData? rgbaData = await image.toByteData(

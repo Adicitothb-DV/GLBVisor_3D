@@ -12,6 +12,9 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 internal object ScreenshotFiles {
@@ -50,7 +53,6 @@ internal object ScreenshotFiles {
             throw IOException("No se pudo crear el directorio de miniaturas.")
         }
         val target = File(directory, "${sha256(modelUri)}.png")
-        if (target.isFile && target.length() > 0) return target.absolutePath
         writeAtomically(target, png)
         return target.absolutePath
     }
@@ -133,11 +135,19 @@ internal object ScreenshotFiles {
                 output.write(bytes)
                 output.fd.sync()
             }
-            if (target.exists() && !target.delete()) {
-                throw IOException("No se pudo reemplazar ${target.name}.")
-            }
-            if (!temporary.renameTo(target)) {
-                throw IOException("No se pudo finalizar ${target.name}.")
+            try {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
             }
         } catch (error: Exception) {
             temporary.delete()

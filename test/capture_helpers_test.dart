@@ -29,6 +29,29 @@ void main() {
     expect(name.endsWith('.png'), isTrue);
   });
 
+  test(
+    'thumbnail capture resolution is bounded without changing screenshots',
+    () {
+      expect(
+        capturePixelRatio(
+          devicePixelRatio: 3,
+          logicalWidth: 400,
+          logicalHeight: 900,
+          maxPixelDimension: 512,
+        ),
+        closeTo(512 / 900, 0.0001),
+      );
+      expect(
+        capturePixelRatio(
+          devicePixelRatio: 2,
+          logicalWidth: 400,
+          logicalHeight: 600,
+        ),
+        2,
+      );
+    },
+  );
+
   test('thumbnail waits for ready model and a rendered frame, only once', () {
     bool shouldGenerate({
       bool ready = true,

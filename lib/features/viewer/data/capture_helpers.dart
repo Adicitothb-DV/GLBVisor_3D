@@ -30,12 +30,12 @@ bool captureContainsModelPixels({
     return false;
   }
   final List<int> background = _cornerAverage(nativeFrame);
-  final int step = math.max(1, math.min(flutterWidth, flutterHeight) ~/ 64)
-      .toInt();
+  final int stepX = math.max(1, (flutterWidth + 63) ~/ 64).toInt();
+  final int stepY = math.max(1, (flutterHeight + 63) ~/ 64).toInt();
   int candidates = 0;
   int matches = 0;
-  for (int y = step ~/ 2; y < flutterHeight; y += step) {
-    for (int x = step ~/ 2; x < flutterWidth; x += step) {
+  for (int y = stepY ~/ 2; y < flutterHeight; y += stepY) {
+    for (int x = stepX ~/ 2; x < flutterWidth; x += stepX) {
       final int nativeX = (x * nativeFrame.width ~/ flutterWidth)
           .clamp(0, nativeFrame.width - 1)
           .toInt();
@@ -129,6 +129,30 @@ int _colorDistance(int red, int green, int blue, List<int> other) {
   return (red - other[0]).abs() +
       (green - other[1]).abs() +
       (blue - other[2]).abs();
+}
+
+double capturePixelRatio({
+  required double devicePixelRatio,
+  required double logicalWidth,
+  required double logicalHeight,
+  int? maxPixelDimension,
+}) {
+  if (!devicePixelRatio.isFinite ||
+      devicePixelRatio <= 0 ||
+      !logicalWidth.isFinite ||
+      logicalWidth <= 0 ||
+      !logicalHeight.isFinite ||
+      logicalHeight <= 0) {
+    throw ArgumentError('Las dimensiones de captura deben ser positivas.');
+  }
+  if (maxPixelDimension == null) return devicePixelRatio;
+  if (maxPixelDimension <= 0) {
+    throw ArgumentError.value(maxPixelDimension, 'maxPixelDimension');
+  }
+  final double logicalExtent = math.max(logicalWidth, logicalHeight).toDouble();
+  return math
+      .min(devicePixelRatio, maxPixelDimension / logicalExtent)
+      .toDouble();
 }
 
 bool shouldGenerateThumbnail({

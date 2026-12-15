@@ -1122,13 +1122,17 @@ internal class FilamentRenderer(
                     buffer.rewind()
                     val bytes = ByteArray(byteCount.toInt())
                     buffer.get(bytes)
-                    val result = PixelProbe.analyze(bytes, pixelWidth, pixelHeight, background)
                     completion(
                         CapturedPixels(
                             width = pixelWidth,
                             height = pixelHeight,
                             rgba = bytes,
-                            modelPixelCount = result.different,
+                            modelPixelCount = PixelProbe.countDifferentPixelsSampled(
+                                bytes,
+                                pixelWidth,
+                                pixelHeight,
+                                background,
+                            ),
                         ),
                         null,
                     )

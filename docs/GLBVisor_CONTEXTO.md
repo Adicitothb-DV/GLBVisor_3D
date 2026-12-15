@@ -143,7 +143,8 @@ Espaciado: escala 4/8/12/16/24/32.
 - La app compila, se instala y la interfaz se muestra.
 - El visor Filament crea el motor, carga el Duck (Carga 100 %), el IBL ya carga como `KTX · 22000`, y hay frames renderizándose (≈427 true / 1 false).
 - En la última captura, **detrás del blur del panel de diagnóstico se alcanza a ver una mancha amarilla con naranja** (el pato y su pico). Es muy probable que el render ya funcione y el panel lo esté tapando. **Pendiente de confirmar** con el panel colapsado (botón chevron) y pulsando "Medir píxeles".
-- Aún no hay: selector de archivos, gestos reales, pantalla de inicio real, caja envolvente, medidas, vistas predefinidas, ajustes ni miniaturas.
+- Aún no hay: selector de archivos, gestos reales, pantalla de inicio real, caja envolvente, medidas, vistas predefinidas ni ajustes.
+- Capturas y miniaturas de Recientes ya están implementadas; el flujo ahora tolera fallos de lectura directa del framebuffer y reduce el coste de generación de miniaturas.
 
 ### Problemas conocidos
 

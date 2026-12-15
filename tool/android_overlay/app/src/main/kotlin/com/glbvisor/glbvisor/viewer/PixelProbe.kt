@@ -84,6 +84,37 @@ internal object PixelProbe {
         )
     }
 
+    fun countDifferentPixelsSampled(
+        bytes: ByteArray,
+        width: Int,
+        height: Int,
+        background: IntArray,
+    ): Int {
+        if (width <= 0 || height <= 0 ||
+            bytes.size.toLong() < width.toLong() * height.toLong() * 4L
+        ) {
+            return 0
+        }
+        val stepX = maxOf(1, (width + 63) / 64)
+        val stepY = maxOf(1, (height + 63) / 64)
+        var different = 0
+        for (y in 0 until height step stepY) {
+            for (x in 0 until width step stepX) {
+                val offset = (y * width + x) * 4
+                val red = bytes[offset].toInt() and 0xFF
+                val green = bytes[offset + 1].toInt() and 0xFF
+                val blue = bytes[offset + 2].toInt() and 0xFF
+                if (isDifferent(red, background[0]) ||
+                    isDifferent(green, background[1]) ||
+                    isDifferent(blue, background[2])
+                ) {
+                    different++
+                }
+            }
+        }
+        return different
+    }
+
     private fun failure(backgroundHex: String, message: String) = Result(
         total = 0,
         different = 0,

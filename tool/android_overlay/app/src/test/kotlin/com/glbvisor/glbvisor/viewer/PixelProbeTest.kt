@@ -72,4 +72,28 @@ class PixelProbeTest {
         assertNotNull(result.error)
         assertEquals(0, result.total)
     }
+
+    @Test
+    fun `captura detecta pixeles del modelo mediante muestreo`() {
+        val width = 512
+        val height = 1024
+        val bytes = ByteArray(width * height * 4)
+        for (index in 0 until width * height) {
+            val offset = index * 4
+            bytes[offset] = 10
+            bytes[offset + 1] = 20
+            bytes[offset + 2] = 30
+            bytes[offset + 3] = 255.toByte()
+        }
+        val center = ((height / 2) * width + width / 2) * 4
+        bytes[center] = 240.toByte()
+        assertTrue(
+            PixelProbe.countDifferentPixelsSampled(bytes, width, height, background) > 0,
+        )
+        bytes[center] = 10
+        assertEquals(
+            0,
+            PixelProbe.countDifferentPixelsSampled(bytes, width, height, background),
+        )
+    }
 }
