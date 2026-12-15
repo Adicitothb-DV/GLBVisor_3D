@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'data/filament_channel.dart';
 import 'data/viewer_animation.dart';
 import 'data/model_info.dart';
+import 'data/piece_info.dart';
 import 'data/viewer_source.dart';
 
 enum ViewerStatus { idle, creating, loading, ready, error }
@@ -32,6 +33,13 @@ class ViewerController extends ChangeNotifier {
   int? _heightPx;
   ViewerDiagnostics? _diagnostics;
   ViewerAnimationInfo? _animationInfo;
+  PieceSnapshot? _pieceSnapshot;
+  PieceInfo? _selectedPiece;
+  String? _pieceError;
+  int _pieceSnapshotGeneration = -1;
+  int _loadingPiecesGeneration = -1;
+  int _pieceRequestGeneration = 0;
+  int _pieceSelectionGeneration = 0;
   ModelInfo? _modelInfo;
   Future<ModelInfo>? _modelInfoFuture;
   int _modelInfoGeneration = -1;
@@ -55,6 +63,9 @@ class ViewerController extends ChangeNotifier {
   ViewerDiagnostics? get diagnostics => _diagnostics;
   ViewerAnimationInfo? get animationInfo => _animationInfo;
   ModelInfo? get modelInfo => _modelInfo;
+  PieceSnapshot? get pieceSnapshot => _pieceSnapshot;
+  PieceInfo? get selectedPiece => _selectedPiece;
+  String? get pieceError => _pieceError;
 
   ViewerSource? get source => _source;
 
@@ -132,6 +143,13 @@ class ViewerController extends ChangeNotifier {
     _source = source;
     final int generation = ++_loadGeneration;
     _animationInfo = null;
+    _pieceSnapshot = null;
+    _selectedPiece = null;
+    _pieceError = null;
+    _pieceSnapshotGeneration = -1;
+    _loadingPiecesGeneration = -1;
+    _pieceRequestGeneration++;
+    _pieceSelectionGeneration++;
     _modelInfo = null;
     _modelInfoFuture = null;
     _modelInfoGeneration = generation;
@@ -435,6 +453,177 @@ class ViewerController extends ChangeNotifier {
 
   Future<bool> setViewPreset(String preset) =>
       _featureAction(() => _channel.setViewPreset(preset));
+
+  Future<bool> refreshPieces() async {
+    if (_disposed || !isModelReady) return false;
+    final int generation = _loadGeneration;
+    if (_pieceSnapshotGeneration == generation) return true;
+    if (_loadingPiecesGeneration == generation) return false;
+    _loadingPiecesGeneration = generation;
+    try {
+      final PieceSnapshot snapshot = await _channel.listPieces();
+      if (_disposed || generation != _loadGeneration || !isModelReady) {
+        return false;
+      }
+      _pieceSnapshot = snapshot;
+      _selectedPiece = null;
+      _pieceError = null;
+      _pieceSnapshotGeneration = generation;
+      _notify();
+      return true;
+    } on FilamentException catch (error) {
+      if (_disposed || generation != _loadGeneration) return false;
+      _pieceError = '${error.code}: ${error.message}';
+      _notify();
+      return false;
+    } finally {
+      if (_loadingPiecesGeneration == generation) {
+        _loadingPiecesGeneration = -1;
+      }
+    }
+  }
+
+  Future<PiecePickResult> pickPieceAt({required int x, required int y}) async {
+    if (_disposed || !isModelReady || (_pieceSnapshot?.pieceCount ?? 0) < 2) {
+      return const PiecePickResult.stale();
+    }
+    final int request = ++_pieceRequestGeneration;
+    final int generation = _loadGeneration;
+    try {
+      final String? pieceId = await _channel.pickPiece(x: x, y: y);
+      if (_disposed ||
+          request != _pieceRequestGeneration ||
+          generation != _loadGeneration ||
+          !isModelReady) {
+        return const PiecePickResult.stale();
+      }
+      return PiecePickResult(isCurrent: true, pieceId: pieceId);
+    } on FilamentException catch (error) {
+      if (_disposed || generation != _loadGeneration) {
+        return const PiecePickResult.stale();
+      }
+      _pieceError = '${error.code}: ${error.message}';
+      _notify();
+      return const PiecePickResult.stale();
+    }
+  }
+
+  Future<bool> selectPiece(
+    String? id, {
+    bool reframeIfFocused = false,
+  }) async {
+    if (_disposed || !isModelReady || _pieceSnapshot == null) return false;
+    _pieceRequestGeneration++;
+    final int selection = ++_pieceSelectionGeneration;
+    final int generation = _loadGeneration;
+    final bool shouldReframe =
+        id != null &&
+        id != _pieceSnapshot!.selectedPieceId &&
+        reframeIfFocused &&
+        _pieceSnapshot!.cameraFocused;
+    try {
+      final PieceSnapshot snapshot = await _channel.selectPiece(id);
+      if (_disposed ||
+          selection != _pieceSelectionGeneration ||
+          generation != _loadGeneration ||
+          !isModelReady) {
+        return false;
+      }
+      _pieceSnapshot = snapshot;
+      _selectedPiece = null;
+      _pieceError = null;
+      _notify();
+      if (id == null) return true;
+
+      final PieceInfo info = await _channel.getPieceInfo(id);
+      if (_disposed ||
+          selection != _pieceSelectionGeneration ||
+          generation != _loadGeneration ||
+          !isModelReady) {
+        return false;
+      }
+      _selectedPiece = info;
+      _notify();
+      if (shouldReframe) return focusPiece(id);
+      return true;
+    } on FilamentException catch (error) {
+      if (_disposed ||
+          selection != _pieceSelectionGeneration ||
+          generation != _loadGeneration) {
+        return false;
+      }
+      _pieceError = '${error.code}: ${error.message}';
+      _notify();
+      return false;
+    }
+  }
+
+  Future<bool> setPieceVisible(String id, bool visible) =>
+      _runPieceAction(
+        () => _channel.setPieceVisible(id: id, visible: visible),
+      );
+
+  Future<bool> showAllPieces() async {
+    final PieceSnapshot? initial = _pieceSnapshot;
+    if (_disposed || !isModelReady || initial == null) return false;
+    if (initial.isolationActive && !await clearIsolation()) return false;
+    final Set<String> pieceIds = initial.pieces
+        .map((PieceInfo piece) => piece.id)
+        .toSet();
+    final List<PieceInfo> roots = initial.pieces
+        .where(
+          (PieceInfo piece) =>
+              piece.parentId == null || !pieceIds.contains(piece.parentId),
+        )
+        .toList(growable: false);
+    for (final PieceInfo root in roots) {
+      if (!await setPieceVisible(root.id, true)) return false;
+    }
+    return true;
+  }
+
+  Future<bool> isolatePiece(String id) =>
+      _runPieceAction(() => _channel.isolatePiece(id));
+
+  Future<bool> clearIsolation() =>
+      _runPieceAction(_channel.clearIsolation);
+
+  Future<bool> focusPiece(String id) =>
+      _runPieceAction(() => _channel.focusPiece(id));
+
+  Future<bool> restorePieceCamera() =>
+      _runPieceAction(_channel.restoreCamera);
+
+  Future<bool> resetPieces() => _runPieceAction(_channel.resetPieces);
+
+  Future<bool> _runPieceAction(
+    Future<PieceSnapshot> Function() action,
+  ) async {
+    if (_disposed || !isModelReady || _pieceSnapshot == null) return false;
+    final int generation = _loadGeneration;
+    try {
+      final PieceSnapshot snapshot = await action();
+      if (_disposed || generation != _loadGeneration || !isModelReady) {
+        return false;
+      }
+      _pieceSnapshot = snapshot;
+      final PieceInfo? selected = _selectedPiece;
+      if (selected != null) {
+        final PieceInfo? updated = snapshot.pieceById(selected.id);
+        if (updated != null) {
+          _selectedPiece = selected.copyWith(visible: updated.visible);
+        }
+      }
+      _pieceError = null;
+      _notify();
+      return true;
+    } on FilamentException catch (error) {
+      if (_disposed || generation != _loadGeneration) return false;
+      _pieceError = '${error.code}: ${error.message}';
+      _notify();
+      return false;
+    }
+  }
 
   Future<bool> _featureAction(Future<void> Function() action) async {
     if (_disposed || !hasViewer) return false;

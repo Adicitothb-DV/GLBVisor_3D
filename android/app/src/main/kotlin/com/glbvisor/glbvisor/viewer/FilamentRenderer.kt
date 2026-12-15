@@ -3,6 +3,7 @@ package com.glbvisor.glbvisor.viewer
 import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
@@ -71,6 +72,8 @@ internal class FilamentRenderer(
         private const val DIAGNOSTIC_WINDOW_NANOS = 1_000_000_000L
         private const val TRANSPARENT_ALPHA_THRESHOLD = 8
         private const val MAX_CAPTURE_BYTES = 64L * 1024 * 1024
+        private const val PIECE_FOCUS_DURATION_NANOS = 300_000_000L
+        private val PIECE_ACCENT = floatArrayOf(0.91f, 0.33f, 0.13f)
 
         /** Nombres de las pruebas de aislamiento que llegan desde Dart. */
         const val PROBE_CULLING = "culling"
@@ -118,6 +121,13 @@ internal class FilamentRenderer(
         BoundsOverlay(engine, scene, assets)
     }
     private val boundsOverlay by boundsOverlayLazy
+    private val pieceBoundsOverlayLazy = lazy(LazyThreadSafetyMode.NONE) {
+        BoundsOverlay(engine, scene, assets, PIECE_ACCENT)
+    }
+    private val pieceBoundsOverlay by pieceBoundsOverlayLazy
+    private val piecePickHandler = Handler(
+        Looper.myLooper() ?: error("FilamentRenderer requiere un Looper de render."),
+    )
 
     private val choreographer = Choreographer.getInstance()
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos -> onFrame(frameTimeNanos) }
@@ -163,6 +173,9 @@ internal class FilamentRenderer(
     private var beginFrameTrue = 0L
     private var beginFrameFalse = 0L
     private var modelLoaded = false
+    private var selectedPieceId: String? = null
+    private val pieceCameraState = PieceCameraState()
+    private val appliedPieceVisibility = mutableMapOf<Int, Boolean>()
     private var boundsRequested = false
     private var boundsError: String? = null
     private var iblLoaded = false
@@ -250,6 +263,117 @@ internal class FilamentRenderer(
         pauseAutoRotate()
         cameraController.animateTo(preset, VIEW_ANIMATION_DURATION_NANOS)
         applyCameraPose()
+    }
+
+    fun listPieces(): Map<String, Any?> {
+        val pieces = modelLoader.pieceModel ?: throw IllegalStateException(
+            "No hay piezas disponibles hasta que el modelo termine de cargar.",
+        )
+        return pieceSnapshot(pieces)
+    }
+
+    fun pickPiece(x: Int, y: Int, callback: (String?) -> Unit) {
+        require(x in 0 until width && y in 0 until height) {
+            "Las coordenadas de selección están fuera del visor."
+        }
+        if (!modelLoaded) {
+            callback(null)
+            return
+        }
+        view.pick(x, height - 1 - y, piecePickHandler) { result ->
+            callback(modelLoader.pieceModel?.pieceIdForEntity(result.renderable))
+        }
+        requestRender()
+    }
+
+    fun selectPiece(id: String?) {
+        val pieces = modelLoader.pieceModel
+        if (id != null) {
+            require(pieces?.findPiece(id) != null) { "La pieza seleccionada ya no existe." }
+        }
+        selectedPieceId = id
+        updatePieceBoundsOverlay()
+        requestRender()
+    }
+
+    fun setPieceVisible(id: String, visible: Boolean): Map<String, Any?> {
+        val pieces = requirePieces()
+        require(pieces.setVisible(id, visible)) { "La pieza no existe o no tiene geometría." }
+        applyPieceVisibility(pieces)
+        return pieceSnapshot(pieces)
+    }
+
+    fun isolatePiece(id: String): Map<String, Any?> {
+        val pieces = requirePieces()
+        require(pieces.isolate(id)) { "La pieza no existe o no tiene geometría." }
+        applyPieceVisibility(pieces)
+        return pieceSnapshot(pieces)
+    }
+
+    fun clearIsolation(): Map<String, Any?> {
+        val pieces = requirePieces()
+        pieces.clearIsolation()
+        applyPieceVisibility(pieces)
+        return pieceSnapshot(pieces)
+    }
+
+    fun focusPiece(id: String): Map<String, Any?> {
+        val pieces = requirePieces()
+        val bounds = livePieceBounds(pieces, id)
+            ?: throw IllegalArgumentException("La pieza no tiene una caja medible.")
+        pieceCameraState.focusFrom(cameraController.pose)
+        val center = bounds.center
+        val radius = ViewerFraming.radius(bounds.halfExtent).coerceAtLeast(0.01f)
+        val distance = ViewerFraming.cameraDistance(radius, FOV_DEGREES, aspect)
+        val current = cameraController.pose
+        cameraGestureActive = false
+        pauseAutoRotate()
+        cameraController.animateTo(
+            current.copy(
+                targetX = center.x,
+                targetY = center.y,
+                targetZ = center.z,
+                distance = distance,
+            ),
+            PIECE_FOCUS_DURATION_NANOS,
+        )
+        applyCameraPose()
+        return pieceSnapshot(pieces)
+    }
+
+    fun restoreCamera(): Boolean {
+        val original = pieceCameraState.takeRestorePose() ?: return false
+        cameraGestureActive = false
+        pauseAutoRotate()
+        cameraController.animateTo(original, PIECE_FOCUS_DURATION_NANOS)
+        applyCameraPose()
+        return true
+    }
+
+    fun getPieceInfo(id: String): Map<String, Any?> {
+        val pieces = requirePieces()
+        val piece = pieces.findPiece(id)
+            ?: throw IllegalArgumentException("La pieza solicitada no existe.")
+        val bounds = pieces.boundsFor(id)
+        return mapOf(
+            "id" to piece.id,
+            "name" to piece.name,
+            "parentId" to piece.parentId,
+            "depth" to piece.depth,
+            "hasGeometry" to piece.hasGeometry,
+            "visible" to piece.visible,
+            "width" to bounds?.width,
+            "height" to bounds?.height,
+            "depthMeters" to bounds?.depth,
+        )
+    }
+
+    fun resetPieces(): Map<String, Any?> {
+        val pieces = requirePieces()
+        pieces.reset()
+        applyPieceVisibility(pieces)
+        restoreCamera()
+        return pieceSnapshot(pieces)
     }
 
     fun onSurfaceDestroyed() {
@@ -511,6 +635,10 @@ internal class FilamentRenderer(
     fun startLoad(buffer: ByteBuffer, listener: LoadListener) {
         loadListener = listener
         modelLoaded = false
+        selectedPieceId = null
+        appliedPieceVisibility.clear()
+        if (pieceBoundsOverlayLazy.isInitialized()) pieceBoundsOverlay.hide()
+        pieceCameraState.takeRestorePose()
         animationTimeline.reset()
         selectedAnimationIndex = -1
         boundsError = null
@@ -693,6 +821,8 @@ internal class FilamentRenderer(
                     applyAnimationPose()
                 }
                 if (boundsRequested) updateBoundsOverlay()
+                appliedPieceVisibility.clear()
+                modelLoader.pieceModel?.visibilityByEntity()?.let(appliedPieceVisibility::putAll)
                 applyCameraPose()
                 // El modelo ya esta en la escena: fuerza un frame nuevo.
                 requestRender()
@@ -966,6 +1096,76 @@ internal class FilamentRenderer(
         }
     }
 
+    private fun requirePieces(): PieceModel = modelLoader.pieceModel
+        ?: throw IllegalStateException("No hay un modelo de piezas cargado.")
+
+    private fun pieceSnapshot(pieces: PieceModel): Map<String, Any?> = mapOf(
+        "pieces" to pieces.allPieces().map { piece ->
+            mapOf(
+                "id" to piece.id,
+                "name" to piece.name,
+                "parentId" to piece.parentId,
+                "depth" to piece.depth,
+                "hasGeometry" to piece.hasGeometry,
+                "visible" to piece.visible,
+            )
+        },
+        "pieceCount" to pieces.geometricPieceCount,
+        "visibleCount" to pieces.visibleGeometryCount,
+        "isolationActive" to pieces.isIsolated,
+        "isolatedPieceId" to pieces.isolatedId,
+        "cameraFocused" to pieceCameraState.isFocused,
+        "selectedPieceId" to selectedPieceId,
+    )
+
+    private fun applyPieceVisibility(pieces: PieceModel) {
+        val next = pieces.visibilityByEntity()
+        val toAdd = mutableListOf<Int>()
+        val toRemove = mutableListOf<Int>()
+        next.forEach { (entity, visible) ->
+            if (appliedPieceVisibility[entity] == visible) return@forEach
+            if (visible) toAdd.add(entity) else toRemove.add(entity)
+        }
+        if (toAdd.isNotEmpty()) scene.addEntities(toAdd.toIntArray())
+        if (toRemove.isNotEmpty()) scene.removeEntities(toRemove.toIntArray())
+        appliedPieceVisibility.clear()
+        appliedPieceVisibility.putAll(next)
+        if (toAdd.isNotEmpty() || toRemove.isNotEmpty()) requestRender()
+    }
+
+    private fun updatePieceBoundsOverlay() {
+        val selected = selectedPieceId
+        val pieces = modelLoader.pieceModel
+        val bounds = if (selected == null || pieces == null) null else pieces.boundsFor(selected)
+        val root = modelLoader.rootEntity
+        if (!modelLoaded || bounds == null || root == null) {
+            if (pieceBoundsOverlayLazy.isInitialized()) pieceBoundsOverlay.hide()
+            return
+        }
+        pieceBoundsOverlay.show(bounds, root)
+    }
+
+    private fun livePieceBounds(
+        pieces: PieceModel,
+        id: String,
+    ): AxisAlignedBounds? {
+        val renderables = engine.renderableManager
+        val transforms = engine.transformManager
+        val bounds = pieces.geometryEntityIdsFor(id).mapNotNull { entity ->
+            if (!renderables.hasComponent(entity)) return@mapNotNull null
+            val renderable = renderables.getInstance(entity)
+            val transform = transforms.getInstance(entity)
+            if (renderable == 0 || transform == 0) return@mapNotNull null
+            val box = renderables.getAxisAlignedBoundingBox(renderable)
+            ModelBounds.transform(
+                min = box.getMin(FloatArray(3)),
+                max = box.getMax(FloatArray(3)),
+                worldTransform = transforms.getWorldTransform(transform, FloatArray(16)),
+            )
+        }
+        return ModelBounds.union(bounds)
+    }
+
     private fun updateProjection() {
         aspect = width.toDouble() / height.toDouble()
         // La distancia depende del aspect: en una pantalla alta el modelo
@@ -1201,6 +1401,7 @@ internal class FilamentRenderer(
         frameScheduled = false
         loadListener = null
         if (boundsOverlayLazy.isInitialized()) boundsOverlay.destroy()
+        if (pieceBoundsOverlayLazy.isInitialized()) pieceBoundsOverlay.destroy()
         modelLoader.destroy()
 
         swapChain?.let { engine.destroySwapChain(it) }

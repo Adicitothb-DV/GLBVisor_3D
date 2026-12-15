@@ -65,6 +65,7 @@ Future<ViewerController> _pumpGestureArea(
   _CameraChannel channel, {
   Widget? overlay,
   FakeViewPadding gestureInsets = const FakeViewPadding(),
+  ValueChanged<Offset>? onTap,
 }) async {
   tester.view.physicalSize = const Size(400, 800);
   tester.view.devicePixelRatio = 2;
@@ -83,6 +84,7 @@ Future<ViewerController> _pumpGestureArea(
             Positioned.fill(
               child: CameraGestureDetector(
                 controller: controller,
+                onTap: onTap,
                 child: const ColoredBox(color: Color(0x00000000)),
               ),
             ),
@@ -223,6 +225,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(channel.commands, contains('reset:true'));
+  });
+
+  testWidgets('un toque pasa coordenadas locales y omite los insets del sistema', (
+    WidgetTester tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    final _CameraChannel channel = _CameraChannel();
+    Offset? tapped;
+    final ViewerController controller = await _pumpGestureArea(
+      tester,
+      channel,
+      onTap: (Offset position) => tapped = position,
+      gestureInsets: const FakeViewPadding(left: 30),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.tapAt(const Offset(100, 160));
+    await tester.pump();
+    expect(tapped, const Offset(100, 160));
+
+    tapped = null;
+    await tester.tapAt(const Offset(10, 160));
+    await tester.pump();
+    expect(tapped, isNull);
   });
 
   testWidgets('cancelar un gesto termina sin enviar fling', (

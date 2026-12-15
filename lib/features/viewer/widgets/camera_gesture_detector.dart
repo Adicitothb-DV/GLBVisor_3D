@@ -23,7 +23,7 @@ class CameraGestureDetector extends StatefulWidget {
 
   final ViewerController controller;
   final Widget child;
-  final VoidCallback? onTap;
+  final ValueChanged<Offset>? onTap;
   final VoidCallback? onGestureStart;
   final VoidCallback? onCameraMoved;
   final VoidCallback? onCameraReset;
@@ -44,6 +44,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
   Offset _panDelta = Offset.zero;
   double _zoomFactor = 1;
   Offset? _tapStart;
+  Offset? _tapLocalPosition;
   VelocityTracker? _velocityTracker;
   int? _primaryPointer;
   int? _frameCallbackId;
@@ -53,6 +54,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
   bool _gestureEnded = false;
   bool _hadMultiplePointers = false;
   bool _tapEligible = false;
+  bool _tapEventAllowed = false;
   VoidCallback? _pendingEndAction;
   late final AnimationController _focalPointerFade;
 
@@ -91,7 +93,12 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
         children: <Widget>[
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
+            onTap: () {
+              final Offset? position = _tapLocalPosition;
+              if (_tapEventAllowed && position != null) {
+                widget.onTap?.call(position);
+              }
+            },
             onDoubleTap: () {
               if (!_blockedBySystemInset) {
                 widget.onCameraReset?.call();
@@ -132,11 +139,13 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
           event.position.dx > MediaQuery.sizeOf(context).width - insets.right ||
           event.position.dy < insets.top ||
           event.position.dy > MediaQuery.sizeOf(context).height - insets.bottom;
+      _tapEventAllowed = !_blockedBySystemInset;
       _cancelled = false;
       _gestureEnded = false;
       _hadMultiplePointers = false;
       _tapEligible = true;
       _tapStart = event.position;
+      _tapLocalPosition = event.localPosition;
       _primaryPointer = event.pointer;
       _hideFocalPointerImmediately();
       _velocityTracker = VelocityTracker.withKind(event.kind)
@@ -148,6 +157,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
     } else {
       _hadMultiplePointers = true;
       _tapEligible = false;
+      _tapEventAllowed = false;
     }
     _pointers[event.pointer] = event.localPosition;
     _updateFocalPointer();
@@ -158,6 +168,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
     if (previous == null) return;
     if ((event.position - (_tapStart ?? previous)).distance > kTouchSlop) {
       _tapEligible = false;
+      _tapEventAllowed = false;
     }
     if (_blockedBySystemInset || _cancelled) {
       _pointers[event.pointer] = event.localPosition;

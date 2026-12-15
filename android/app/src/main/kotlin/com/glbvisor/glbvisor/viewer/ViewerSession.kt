@@ -606,6 +606,106 @@ internal class ViewerSession(
         dispatchRendererCommand(result) { it.setViewPreset(preset) }
     }
 
+    fun listPieces(result: MethodChannel.Result) {
+        dispatchPieceAction(result) { it.listPieces() }
+    }
+
+    fun pickPiece(x: Int, y: Int, result: MethodChannel.Result) {
+        val active = renderer
+        if (disposed || active == null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor no esta creado.", null)
+            return
+        }
+        renderHandler.post {
+            try {
+                active.pickPiece(x, y) { id ->
+                    mainHandler.post { result.success(id) }
+                }
+            } catch (error: Throwable) {
+                val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.PIECE_FAILED,
+                        "No se pudo seleccionar la pieza: $message",
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectPiece(id: String?, result: MethodChannel.Result) {
+        dispatchPieceAction(result, invalidArguments = true) { active ->
+            active.selectPiece(id)
+            active.listPieces()
+        }
+    }
+
+    fun setPieceVisible(id: String, visible: Boolean, result: MethodChannel.Result) {
+        dispatchPieceAction(result, invalidArguments = true) {
+            it.setPieceVisible(id, visible)
+        }
+    }
+
+    fun isolatePiece(id: String, result: MethodChannel.Result) {
+        dispatchPieceAction(result, invalidArguments = true) { it.isolatePiece(id) }
+    }
+
+    fun clearIsolation(result: MethodChannel.Result) {
+        dispatchPieceAction(result) { it.clearIsolation() }
+    }
+
+    fun focusPiece(id: String, result: MethodChannel.Result) {
+        dispatchPieceAction(result, invalidArguments = true) { it.focusPiece(id) }
+    }
+
+    fun restoreCamera(result: MethodChannel.Result) {
+        dispatchPieceAction(result) { active ->
+            active.restoreCamera()
+            active.listPieces()
+        }
+    }
+
+    fun getPieceInfo(id: String, result: MethodChannel.Result) {
+        dispatchPieceAction(result, invalidArguments = true) { it.getPieceInfo(id) }
+    }
+
+    fun resetPieces(result: MethodChannel.Result) {
+        dispatchPieceAction(result) { it.resetPieces() }
+    }
+
+    private fun dispatchPieceAction(
+        result: MethodChannel.Result,
+        invalidArguments: Boolean = false,
+        action: (FilamentRenderer) -> Any?,
+    ) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        val active = renderer
+        if (active == null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor no esta creado.", null)
+            return
+        }
+        renderHandler.post {
+            try {
+                val value = action(active)
+                mainHandler.post { result.success(value) }
+            } catch (error: Throwable) {
+                val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                val code = if (invalidArguments && error is IllegalArgumentException) {
+                    ViewerErrorCodes.INVALID_ARGS
+                } else {
+                    ViewerErrorCodes.PIECE_FAILED
+                }
+                mainHandler.post {
+                    result.error(code, "No se pudo aplicar la acción de piezas: $message", null)
+                }
+            }
+        }
+    }
+
     private fun dispatchRendererCommand(
         result: MethodChannel.Result,
         invalidArguments: Boolean = false,

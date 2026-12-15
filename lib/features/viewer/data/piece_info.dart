@@ -26,10 +26,11 @@ class PieceInfo {
         visible is! bool) {
       throw const FormatException('Respuesta de pieza inválida.');
     }
+    final String? parentIdText = parentId is String ? parentId : null;
     return PieceInfo(
       id: id,
       name: name,
-      parentId: parentId as String?,
+      parentId: parentIdText,
       depth: depth.toInt(),
       hasGeometry: hasGeometry,
       visible: visible,
@@ -48,6 +49,18 @@ class PieceInfo {
   final double? widthMeters;
   final double? heightMeters;
   final double? depthMeters;
+
+  PieceInfo copyWith({bool? visible}) => PieceInfo(
+    id: id,
+    name: name,
+    parentId: parentId,
+    depth: depth,
+    hasGeometry: hasGeometry,
+    visible: visible ?? this.visible,
+    widthMeters: widthMeters,
+    heightMeters: heightMeters,
+    depthMeters: depthMeters,
+  );
 
   static double? _optionalDouble(Object? value) =>
       value is num ? value.toDouble() : null;
@@ -81,6 +94,9 @@ class PieceSnapshot {
         (isolatedPieceId != null && isolatedPieceId is! String)) {
       throw const FormatException('Respuesta de árbol de piezas inválida.');
     }
+    final String? selectedId =
+        selectedPieceId is String ? selectedPieceId : null;
+    final String? isolatedId = isolatedPieceId is String ? isolatedPieceId : null;
     return PieceSnapshot(
       pieces: rawPieces.map((Object? item) {
         if (item is! Map<Object?, Object?>) {
@@ -92,8 +108,8 @@ class PieceSnapshot {
       visibleCount: visibleCount.toInt(),
       isolationActive: isolationActive,
       cameraFocused: cameraFocused,
-      selectedPieceId: selectedPieceId as String?,
-      isolatedPieceId: isolatedPieceId as String?,
+      selectedPieceId: selectedId,
+      isolatedPieceId: isolatedId,
     );
   }
 

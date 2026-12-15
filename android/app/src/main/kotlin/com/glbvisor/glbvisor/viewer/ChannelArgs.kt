@@ -33,6 +33,15 @@ internal object ChannelArgs {
         return asLong.toInt()
     }
 
+    /** A zero-based integer coordinate inside the maximum supported viewport. */
+    fun pixelCoordinate(value: Any?): Int? {
+        val number = value as? Number ?: return null
+        if (!isWholeNumber(number)) return null
+        val asLong = number.toLong()
+        if (asLong < 0L || asLong >= MAX_PIXELS.toLong()) return null
+        return asLong.toInt()
+    }
+
     fun animationIndex(value: Any?): Int? {
         val number = value as? Number ?: return null
         if (!isWholeNumber(number)) return null

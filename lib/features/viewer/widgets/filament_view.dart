@@ -29,7 +29,7 @@ class FilamentView extends StatefulWidget {
   /// Se llama una sola vez, cuando la textura nativa ya existe.
   final VoidCallback? onCreated;
 
-  final VoidCallback? onTap;
+  final ValueChanged<Offset>? onTap;
   final VoidCallback? onGestureStart;
   final VoidCallback? onCameraMoved;
   final VoidCallback? onCameraReset;
@@ -116,7 +116,17 @@ class _FilamentViewState extends State<FilamentView> {
                 return SizedBox.expand(
                   child: CameraGestureDetector(
                     controller: widget.controller,
-                    onTap: widget.onTap,
+                    onTap: (Offset position) {
+                      final int x = (position.dx * pixelRatio)
+                          .floor()
+                          .clamp(0, width - 1)
+                          .toInt();
+                      final int y = (position.dy * pixelRatio)
+                          .floor()
+                          .clamp(0, height - 1)
+                          .toInt();
+                      widget.onTap?.call(Offset(x.toDouble(), y.toDouble()));
+                    },
                     onGestureStart: widget.onGestureStart,
                     onCameraMoved: widget.onCameraMoved,
                     onCameraReset: widget.onCameraReset,

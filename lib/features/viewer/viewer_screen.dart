@@ -21,6 +21,7 @@ import 'data/filament_channel.dart';
 import 'data/capture_helpers.dart';
 import 'data/measurement_unit.dart';
 import 'data/model_info.dart';
+import 'data/piece_info.dart';
 import 'data/scene_settings.dart';
 import 'data/viewer_error_messages.dart';
 import 'data/viewer_animation.dart';
@@ -29,6 +30,7 @@ import 'data/view_preset.dart';
 import 'viewer_controller.dart';
 import 'widgets/filament_view.dart';
 import 'widgets/model_info_sheet.dart';
+import 'widgets/pieces_panel.dart';
 
 /// Visor 3D. Muestra un asset de la app o un archivo del telefono.
 class ViewerScreen extends StatefulWidget {
@@ -70,6 +72,8 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _measurementUnitTouched = false;
   bool _sceneSettingsLoaded = false;
   bool _sceneSettingsTouched = false;
+  bool _piecesPanelOpen = false;
+  double _piecesPanelHeightFraction = 0.48;
   MeasurementUnit _measurementUnit = MeasurementUnit.meters;
   ViewerSceneSettings _sceneSettings = const ViewerSceneSettings();
   ViewerVisualizationMode _visualizationMode = ViewerVisualizationMode.normal;
@@ -85,6 +89,8 @@ class _ViewerScreenState extends State<ViewerScreen>
   int _thumbnailPolls = 0;
   int _lastAnimationLoadGeneration = -1;
   int _requestedAnimationLoadGeneration = -1;
+  int _requestedPieceLoadGeneration = -1;
+  String? _lastPieceError;
 
   @override
   void initState() {
@@ -251,6 +257,21 @@ class _ViewerScreenState extends State<ViewerScreen>
     _maybeRecordRecent();
     _maybeGenerateThumbnail();
     _syncAnimationInfo();
+    if (_piecesPanelOpen && !_controller.isModelReady && mounted) {
+      setState(() => _piecesPanelOpen = false);
+    }
+    if (_controller.isModelReady &&
+        _requestedPieceLoadGeneration != _controller.loadGeneration) {
+      _requestedPieceLoadGeneration = _controller.loadGeneration;
+      unawaited(_controller.refreshPieces().then<void>((bool _) {}));
+    }
+    final String? pieceError = _controller.pieceError;
+    if (pieceError == null) {
+      _lastPieceError = null;
+    } else if (pieceError != _lastPieceError) {
+      _lastPieceError = pieceError;
+      _showProbeMessage('Piezas: $pieceError');
+    }
     final String? error = _controller.diagnostics?.boundsError;
     if (error == null) {
       _lastBoundsError = null;
@@ -381,7 +402,10 @@ class _ViewerScreenState extends State<ViewerScreen>
 
   void _replaceSource(ViewerSource next) {
     if (!mounted) return;
-    setState(() => _source = next);
+    setState(() {
+      _source = next;
+      _piecesPanelOpen = false;
+    });
     if (_controller.textureId != null && _sceneSettingsLoaded) {
       _loadRequested = true;
       unawaited(_controller.loadSource(next));
@@ -699,9 +723,127 @@ class _ViewerScreenState extends State<ViewerScreen>
         _showDiagnostics = false;
         _menuExpanded = false;
         _activeMenuGroup = null;
+        _piecesPanelOpen = false;
       }
     });
     _syncAnimationPolling();
+  }
+
+  Future<void> _handleModelTap(Offset position) async {
+    final PieceSnapshot? snapshot = _controller.pieceSnapshot;
+    if ((snapshot?.pieceCount ?? 0) < 2) {
+      _toggleControlsVisibility();
+      return;
+    }
+    final PiecePickResult result = await _controller.pickPieceAt(
+      x: position.dx.round(),
+      y: position.dy.round(),
+    );
+    if (!mounted || !result.isCurrent) return;
+    final String? pieceId = result.pieceId;
+    if (pieceId == null) {
+      if (_controller.pieceSnapshot?.selectedPieceId != null) {
+        await _controller.selectPiece(null);
+      } else {
+        _toggleControlsVisibility();
+      }
+      return;
+    }
+    final bool selected = await _controller.selectPiece(
+      pieceId,
+      reframeIfFocused: true,
+    );
+    if (selected && mounted && !_controlsVisible) {
+      setState(() => _controlsVisible = true);
+      _syncAnimationPolling();
+    }
+  }
+
+  void _openPiecesPanel() {
+    if (_menuExpanded) _closeMenu();
+    setState(() => _piecesPanelOpen = true);
+  }
+
+  void _closePiecesPanel() {
+    if (!_piecesPanelOpen) return;
+    setState(() => _piecesPanelOpen = false);
+  }
+
+  Future<bool> _performPieceAction(Future<bool> Function() action) async {
+    unawaited(_pieceHapticFeedback());
+    final bool applied = await action();
+    if (!applied &&
+        mounted &&
+        _controller.pieceError == null) {
+      _showProbeMessage('No se pudo aplicar la acción a la pieza.');
+    }
+    return applied;
+  }
+
+  Future<void> _pieceHapticFeedback() async {
+    try {
+      await HapticFeedback.lightImpact();
+    } on PlatformException catch (error) {
+      if (mounted) _showProbeMessage('Vibración no disponible: ${error.code}');
+    } on MissingPluginException {
+      if (mounted) _showProbeMessage('La vibración no está disponible.');
+    }
+  }
+
+  Future<void> _copyPieceName(String id) async {
+    final PieceInfo? piece = _controller.pieceSnapshot?.pieceById(id);
+    if (piece == null) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: piece.name));
+    } on PlatformException catch (error) {
+      if (mounted) {
+        _showProbeMessage(
+          'No se pudo copiar el nombre: ${error.message ?? error.code}',
+        );
+      }
+      return;
+    } on MissingPluginException {
+      if (mounted) _showProbeMessage('El portapapeles no está disponible.');
+      return;
+    }
+    if (mounted) _showProbeMessage('Nombre de pieza copiado.');
+  }
+
+  Future<void> _resetPieces() async {
+    if (await _performPieceAction(_controller.resetPieces) && mounted) {
+      _markViewFree();
+    }
+  }
+
+  Future<void> _toggleSelectedVisibility() async {
+    final PieceInfo? piece = _controller.selectedPiece;
+    if (piece == null) return;
+    await _performPieceAction(
+      () => _controller.setPieceVisible(piece.id, !piece.visible),
+    );
+  }
+
+  Future<void> _toggleSelectedIsolation() async {
+    final PieceSnapshot? snapshot = _controller.pieceSnapshot;
+    final PieceInfo? piece = _controller.selectedPiece;
+    if (snapshot == null || piece == null) return;
+    await _performPieceAction(
+      snapshot.isolationActive && snapshot.isolatedPieceId == piece.id
+          ? _controller.clearIsolation
+          : () => _controller.isolatePiece(piece.id),
+    );
+  }
+
+  Future<void> _toggleSelectedFocus() async {
+    final PieceSnapshot? snapshot = _controller.pieceSnapshot;
+    final PieceInfo? piece = _controller.selectedPiece;
+    if (snapshot == null || piece == null) return;
+    final bool applied = await _performPieceAction(
+      snapshot.cameraFocused
+          ? _controller.restorePieceCamera
+          : () => _controller.focusPiece(piece.id),
+    );
+    if (applied && mounted) _markViewFree();
   }
 
   void _toggleMenu() {
@@ -742,6 +884,8 @@ class _ViewerScreenState extends State<ViewerScreen>
   void _handleBack() {
     if (_menuExpanded) {
       _closeMenu();
+    } else if (_piecesPanelOpen) {
+      _closePiecesPanel();
     } else if (_showDiagnostics) {
       _closeDiagnostics();
     } else {
@@ -753,6 +897,8 @@ class _ViewerScreenState extends State<ViewerScreen>
     if (didPop) return;
     if (_menuExpanded) {
       _closeMenu();
+    } else if (_piecesPanelOpen) {
+      _closePiecesPanel();
     } else if (_showDiagnostics) {
       _closeDiagnostics();
     }
@@ -852,6 +998,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     required bool canProbe,
     required bool canRotate,
     required bool canMeasure,
+    required bool canPieces,
   }) {
     final ViewerDiagnostics? data = _controller.diagnostics;
     final ViewerAnimationInfo? animation = _controller.animationInfo;
@@ -948,6 +1095,21 @@ class _ViewerScreenState extends State<ViewerScreen>
           ),
         ],
       ),
+      if (canPieces)
+        _ViewerMenuGroup(
+          id: 'pieces',
+          label: 'Piezas',
+          icon: Icons.category_outlined,
+          actions: <_ViewerMenuAction>[
+            _ViewerMenuAction(
+              id: 'open-pieces',
+              label: 'Abrir piezas',
+              icon: Icons.account_tree_outlined,
+              enabled: canRotate,
+              onTap: _openPiecesPanel,
+            ),
+          ],
+        ),
       _ViewerMenuGroup(
         id: 'view',
         label: 'Vista',
@@ -1330,7 +1492,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   @override
   Widget build(BuildContext context) {
     return PopScope<Object?>(
-      canPop: !_menuExpanded && !_showDiagnostics,
+      canPop: !_menuExpanded && !_showDiagnostics && !_piecesPanelOpen,
       onPopInvokedWithResult: _onPopInvoked,
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -1343,7 +1505,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                 child: FilamentView(
                   controller: _controller,
                   onCreated: _handleCreated,
-                  onTap: _toggleControlsVisibility,
+                  onTap: _handleModelTap,
                   onGestureStart: _closeMenu,
                   onCameraMoved: _markViewFree,
                   onCameraReset: _markViewIsometric,
@@ -1372,10 +1534,11 @@ class _ViewerScreenState extends State<ViewerScreen>
                       _controller.animationInfo;
                   final bool showAnimationBar =
                       _controlsVisible &&
+                      !_piecesPanelOpen &&
                       canRotate &&
                       (animation?.hasAnimations ?? false);
                   final bool showMeasurementPanel =
-                      _boundsEnabled && canRotate;
+                      _boundsEnabled && canRotate && !_piecesPanelOpen;
                   final double animationBottomReserve = showAnimationBar
                       ? _animationPanelHeight + AppSpacing.md
                       : 0;
@@ -1387,7 +1550,11 @@ class _ViewerScreenState extends State<ViewerScreen>
                     canProbe: canProbe,
                     canRotate: canRotate,
                     canMeasure: canRotate,
+                    canPieces: (_controller.pieceSnapshot?.pieceCount ?? 0) >= 2,
                   );
+                  final PieceInfo? selectedPiece = _controller.selectedPiece;
+                  final PieceSnapshot? pieceSnapshot =
+                      _controller.pieceSnapshot;
 
                   return Stack(
                     children: <Widget>[
@@ -1511,46 +1678,223 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                   width: AppSpacing.sm,
                                                 ),
                                                 Expanded(
-                                                  child: GestureDetector(
-                                                    behavior:
-                                                        HitTestBehavior.opaque,
-                                                    onTap: _closeMenu,
-                                                    child: GlassPanel(
-                                                      blur: false,
-                                                      opacity:
-                                                          ViewerControlContrast
-                                                              .panelOpacity,
-                                                      borderRadius:
-                                                          AppRadius.pill,
-                                                      padding:
-                                                          const EdgeInsets
-                                                              .symmetric(
-                                                            horizontal:
-                                                                AppSpacing.md,
-                                                            vertical:
-                                                                AppSpacing.sm,
+                                                  child: Row(
+                                                    children: <Widget>[
+                                                      Expanded(
+                                                        child: GestureDetector(
+                                                          behavior:
+                                                              HitTestBehavior
+                                                                  .opaque,
+                                                          onTap: _closeMenu,
+                                                          child: GlassPanel(
+                                                            blur: false,
+                                                            opacity:
+                                                                ViewerControlContrast
+                                                                    .panelOpacity,
+                                                            borderRadius:
+                                                                AppRadius.pill,
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .symmetric(
+                                                              horizontal:
+                                                                  AppSpacing.md,
+                                                              vertical:
+                                                                  AppSpacing.sm,
+                                                            ),
+                                                            child: Text(
+                                                              _source.title,
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                              style: Theme.of(
+                                                                context,
+                                                              ).textTheme.bodyMedium?.copyWith(
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                              ),
+                                                            ),
                                                           ),
-                                                      child: Text(
-                                                        _source.title,
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                        style:
-                                                            Theme.of(context)
-                                                                .textTheme
-                                                                .bodyMedium
-                                                                ?.copyWith(
-                                                                  fontWeight:
-                                                                      FontWeight
-                                                                          .w600,
-                                                                ),
+                                                        ),
                                                       ),
-                                                    ),
+                                                      if (pieceSnapshot != null)
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .only(
+                                                            left: AppSpacing.xs,
+                                                          ),
+                                                          child: ConstrainedBox(
+                                                            constraints:
+                                                                BoxConstraints(
+                                                              maxWidth: math
+                                                                  .min(
+                                                                    170.0,
+                                                                    constraints
+                                                                            .maxWidth *
+                                                                        0.52,
+                                                                  )
+                                                                  .toDouble(),
+                                                            ),
+                                                            child:
+                                                                PieceResetChip(
+                                                              snapshot:
+                                                                  pieceSnapshot,
+                                                              onPressed: () =>
+                                                                  unawaited(
+                                                                    _resetPieces(),
+                                                                  ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                    ],
                                                   ),
                                                 ),
                                               ],
                                             ),
                                           ),
+                                          if (selectedPiece != null)
+                                            Positioned(
+                                              top: 62,
+                                              left: AppSpacing.sm,
+                                              right: AppSpacing.sm,
+                                              child: Align(
+                                                alignment: Alignment.topCenter,
+                                                child: PieceInfoCard(
+                                                  piece: selectedPiece,
+                                                  unit: _measurementUnit,
+                                                  isolationActive:
+                                                      pieceSnapshot
+                                                              ?.isolationActive ==
+                                                          true &&
+                                                      pieceSnapshot
+                                                              ?.isolatedPieceId ==
+                                                          selectedPiece.id,
+                                                  cameraFocused:
+                                                      pieceSnapshot
+                                                              ?.cameraFocused ??
+                                                          false,
+                                                  onClose: () async {
+                                                    await _controller
+                                                        .selectPiece(null);
+                                                  },
+                                                  onToggleVisibility:
+                                                      _toggleSelectedVisibility,
+                                                  onToggleIsolation:
+                                                      _toggleSelectedIsolation,
+                                                  onToggleFocus:
+                                                      _toggleSelectedFocus,
+                                                ),
+                                              ),
+                                            ),
+                                          if (_piecesPanelOpen &&
+                                              pieceSnapshot != null)
+                                            Positioned(
+                                              left: 0,
+                                              right: 0,
+                                              bottom: 0,
+                                              height: constraints.maxHeight *
+                                                  _piecesPanelHeightFraction,
+                                              child: PiecesPanel(
+                                                snapshot: pieceSnapshot,
+                                                modelName: _source.title,
+                                                onClose: _closePiecesPanel,
+                                                onShowAll: () async {
+                                                  await _performPieceAction(
+                                                    _controller.showAllPieces,
+                                                  );
+                                                },
+                                                onSelectPiece: (String id) async {
+                                                  await _performPieceAction(
+                                                      () => _controller
+                                                          .selectPiece(
+                                                            id,
+                                                            reframeIfFocused:
+                                                                true,
+                                                          ),
+                                                  );
+                                                },
+                                                onToggleVisibility:
+                                                    (String id) async {
+                                                      final PieceInfo? piece =
+                                                          _controller
+                                                              .pieceSnapshot
+                                                              ?.pieceById(id);
+                                                      if (piece == null) return;
+                                                      await _performPieceAction(
+                                                        () => _controller
+                                                            .setPieceVisible(
+                                                              id,
+                                                              !piece.visible,
+                                                            ),
+                                                      );
+                                                    },
+                                                onIsolatePiece: (String id) async {
+                                                  await _performPieceAction(
+                                                      () {
+                                                        final PieceSnapshot?
+                                                            current =
+                                                            _controller
+                                                                .pieceSnapshot;
+                                                        return current
+                                                                    ?.isolationActive ==
+                                                                true &&
+                                                            current
+                                                                    ?.isolatedPieceId ==
+                                                                id
+                                                            ? _controller
+                                                                .clearIsolation()
+                                                            : _controller
+                                                                .isolatePiece(
+                                                                  id,
+                                                                );
+                                                      },
+                                                  );
+                                                },
+                                                onClearIsolation: () async {
+                                                  await _performPieceAction(
+                                                    _controller.clearIsolation,
+                                                  );
+                                                },
+                                                onFocusPiece: (String id) async {
+                                                  await _performPieceAction(
+                                                      () {
+                                                        final PieceSnapshot?
+                                                            current =
+                                                            _controller
+                                                                .pieceSnapshot;
+                                                        return current
+                                                                    ?.cameraFocused ==
+                                                                true
+                                                            ? _controller
+                                                                .restorePieceCamera()
+                                                            : _controller
+                                                                .focusPiece(
+                                                                  id,
+                                                                );
+                                                      },
+                                                  );
+                                                },
+                                                onRestoreCamera: () async {
+                                                  await _performPieceAction(
+                                                    _controller.restorePieceCamera,
+                                                  );
+                                                },
+                                                onCopyName: _copyPieceName,
+                                                onResize: (double delta) {
+                                                  setState(() {
+                                                    _piecesPanelHeightFraction =
+                                                        (_piecesPanelHeightFraction -
+                                                                delta /
+                                                                    constraints
+                                                                        .maxHeight)
+                                                            .clamp(0.35, 0.70)
+                                                            .toDouble();
+                                                  });
+                                                },
+                                              ),
+                                            ),
                                           Positioned(
                                             top: AppSpacing.sm,
                                             right: AppSpacing.sm,
@@ -1633,7 +1977,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                     _setAnimationLoop,
                                               ),
                                             ),
-                                          if (canProbe)
+                                          if (canProbe && !_piecesPanelOpen)
                                             Positioned(
                                               right: AppSpacing.sm,
                                               bottom:
@@ -1647,31 +1991,32 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                 onPressed: _advanceView,
                                               ),
                                             ),
-                                          Positioned.fill(
-                                            child: _SpeedDial(
-                                              groups: groups,
-                                              expanded: _menuExpanded,
-                                              activeGroup: _activeMenuGroup,
-                                              menuAnimation: _menuAnimation,
-                                              actionsAnimation:
-                                                  _actionsAnimation,
-                                              onToggle: _toggleMenu,
-                                              onSelectGroup: _selectMenuGroup,
-                                              onAction:
-                                                  (_ViewerMenuAction action) {
-                                                    action.onTap();
-                                                    _closeMenu();
-                                                  },
-                                              availableHeight:
-                                                  math.max(
-                                                    0,
-                                                    constraints.maxHeight -
-                                                        menuBottomOffset,
-                                                  ).toDouble(),
-                                              bottomOffset: menuBottomOffset,
-                                              palette: palette,
+                                          if (!_piecesPanelOpen)
+                                            Positioned.fill(
+                                              child: _SpeedDial(
+                                                groups: groups,
+                                                expanded: _menuExpanded,
+                                                activeGroup: _activeMenuGroup,
+                                                menuAnimation: _menuAnimation,
+                                                actionsAnimation:
+                                                    _actionsAnimation,
+                                                onToggle: _toggleMenu,
+                                                onSelectGroup:
+                                                    _selectMenuGroup,
+                                                onAction:
+                                                    (_ViewerMenuAction action) {
+                                                      action.onTap();
+                                                      _closeMenu();
+                                                    },
+                                                availableHeight: math.max(
+                                                  0,
+                                                  constraints.maxHeight -
+                                                      menuBottomOffset,
+                                                ).toDouble(),
+                                                bottomOffset: menuBottomOffset,
+                                                palette: palette,
+                                              ),
                                             ),
-                                          ),
                                         ],
                                       );
                                     },
