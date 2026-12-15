@@ -294,7 +294,7 @@ class RecentsController extends ChangeNotifier {
           exception: error,
           stack: stackTrace,
           library: 'recientes',
-          context: const ErrorDescription('al borrar la miniatura de un modelo'),
+          context: ErrorDescription('al borrar la miniatura de un modelo'),
         ),
       );
     }

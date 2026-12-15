@@ -32,7 +32,7 @@ class _FakeChannel extends FilamentChannel {
   int uriCalls = 0;
 
   @override
-  Future<void> loadModelUri(String uri) async {
+  Future<void> loadModelUri(String uri, {String? name}) async {
     calls.add('loadModelUri:$uri');
     uriCalls++;
     final Completer<void>? gate = loadGate;
