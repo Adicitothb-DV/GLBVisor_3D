@@ -129,16 +129,26 @@ internal object GlbUriReader {
      * arma un ByteBuffer directo. Corta si se pasa del limite.
      */
     private fun copy(input: InputStream): ByteBuffer {
-        val blocks = ArrayList<ByteArray>()
-        var total = 0L
         val block = ByteArray(BLOCK_BYTES)
+        var direct = ByteBuffer.allocateDirect(BLOCK_BYTES).order(ByteOrder.nativeOrder())
+        var total = 0L
         while (true) {
             val read = input.read(block)
             if (read < 0) break
             if (read == 0) continue
             total += read
             if (total > GlbValidation.MAX_FILE_BYTES) throw tooLarge(total)
-            blocks.add(block.copyOf(read))
+            if (direct.remaining() < read) {
+                val required = direct.position() + read
+                val capacity = maxOf(direct.capacity().toLong() * 2L, required.toLong())
+                    .coerceAtMost(GlbValidation.MAX_FILE_BYTES)
+                    .toInt()
+                val expanded = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder())
+                direct.flip()
+                expanded.put(direct)
+                direct = expanded
+            }
+            direct.put(block, 0, read)
         }
         if (total == 0L) {
             throw ModelLoadException(
@@ -146,9 +156,7 @@ internal object GlbUriReader {
                 "El archivo esta vacio.",
             )
         }
-        val direct = ByteBuffer.allocateDirect(total.toInt()).order(ByteOrder.nativeOrder())
-        for (chunk in blocks) direct.put(chunk)
-        direct.rewind()
+        direct.flip()
         return direct
     }
 

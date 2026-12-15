@@ -12,15 +12,18 @@ import java.nio.ByteBuffer
 internal sealed class ModelSource {
     /** Texto corto para mensajes y diagnostico. */
     abstract val label: String
+    abstract val cacheKey: String
 
     /** GLB empaquetado en la app. */
     class Asset(val assetPath: String) : ModelSource() {
         override val label: String get() = assetPath
+        override val cacheKey: String get() = "asset:$assetPath"
     }
 
     /** GLB elegido en el telefono (content:// o file://). */
     class Content(val uri: Uri, val displayName: String?) : ModelSource() {
         override val label: String get() = displayName?.takeIf { it.isNotBlank() } ?: uri.toString()
+        override val cacheKey: String get() = "uri:$uri"
     }
 
     /**

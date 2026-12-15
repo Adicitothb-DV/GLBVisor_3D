@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/app_navigator.dart';
+import '../../features/home/data/recent_file.dart';
 import '../../features/home/data/recents_controller.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
@@ -15,7 +18,9 @@ import '../../core/widgets/app_button.dart';
 import '../../core/widgets/app_safe_area.dart';
 import '../../core/widgets/glass_panel.dart';
 import 'data/filament_channel.dart';
+import 'data/capture_helpers.dart';
 import 'data/measurement_unit.dart';
+import 'data/model_info.dart';
 import 'data/scene_settings.dart';
 import 'data/viewer_error_messages.dart';
 import 'data/viewer_animation.dart';
@@ -23,6 +28,7 @@ import 'data/viewer_source.dart';
 import 'data/view_preset.dart';
 import 'viewer_controller.dart';
 import 'widgets/filament_view.dart';
+import 'widgets/model_info_sheet.dart';
 
 /// Visor 3D. Muestra un asset de la app o un archivo del telefono.
 class ViewerScreen extends StatefulWidget {
@@ -46,6 +52,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   static const String _measurementUnitKey = 'glbvisor_measure_unit_v1';
 
   final ViewerController _controller = ViewerController();
+  final GlobalKey _captureBoundaryKey = GlobalKey();
   late final AnimationController _menuAnimation;
   late final AnimationController _actionsAnimation;
   late final Future<void> _sceneSettingsReady;
@@ -57,6 +64,8 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _menuExpanded = false;
   bool _refreshingDiagnostics = false;
   bool _refreshingAnimationInfo = false;
+  bool _captureFlash = false;
+  bool _thumbnailGenerating = false;
   bool _boundsEnabled = false;
   bool _measurementUnitTouched = false;
   bool _sceneSettingsLoaded = false;
@@ -69,6 +78,11 @@ class _ViewerScreenState extends State<ViewerScreen>
   String? _activeMenuGroup;
   Timer? _diagnosticsTimer;
   Timer? _animationInfoTimer;
+  Timer? _thumbnailWaitTimer;
+  Timer? _captureFlashTimer;
+  Future<void>? _recentRecordFuture;
+  int _thumbnailGeneration = -1;
+  int _thumbnailPolls = 0;
   int _lastAnimationLoadGeneration = -1;
   int _requestedAnimationLoadGeneration = -1;
 
@@ -98,6 +112,8 @@ class _ViewerScreenState extends State<ViewerScreen>
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
     _animationInfoTimer?.cancel();
+    _thumbnailWaitTimer?.cancel();
+    _captureFlashTimer?.cancel();
     _menuAnimation.dispose();
     _actionsAnimation.dispose();
     _controller.dispose();
@@ -111,18 +127,129 @@ class _ViewerScreenState extends State<ViewerScreen>
     final ViewerSource source = _source;
     if (source is! FileSource) return;
     _lastRecordedGeneration = _controller.loadGeneration;
-    unawaited(
-      recentsController.recordOpen(
-        uri: source.uri,
-        name: source.name,
-        sizeBytes: source.sizeBytes,
-        persistable: source.persistable,
-      ),
+    final Future<void> record = recentsController.recordOpen(
+      uri: source.uri,
+      name: source.name,
+      sizeBytes: source.sizeBytes,
+      persistable: source.persistable,
     );
+    _recentRecordFuture = record;
+    unawaited(record);
+  }
+
+  void _maybeGenerateThumbnail() {
+    final int generation = _controller.loadGeneration;
+    if (_thumbnailGeneration != generation) {
+      _thumbnailWaitTimer?.cancel();
+      _thumbnailWaitTimer = null;
+      _thumbnailPolls = 0;
+      _thumbnailGenerating = false;
+    }
+    if (!mounted ||
+        !_controller.isModelReady ||
+        _source is! FileSource ||
+        _thumbnailGeneration == generation ||
+        _thumbnailGenerating) {
+      return;
+    }
+    final FileSource source = _source as FileSource;
+    if (!recentsController.shouldAdd(
+      persistable: source.persistable,
+      uri: source.uri,
+    )) {
+      return;
+    }
+
+    RecentFile? recent;
+    for (final RecentFile entry in recentsController.entries) {
+      if (entry.uri == source.uri) {
+        recent = entry;
+        break;
+      }
+    }
+    if (recent?.thumbnailPath != null) {
+      _thumbnailGeneration = generation;
+      return;
+    }
+    final int frames = _controller.diagnostics?.frames ?? 0;
+    if (frames == 0) {
+      _thumbnailWaitTimer ??= Timer.periodic(
+        const Duration(milliseconds: 400),
+        (Timer timer) {
+          _thumbnailPolls++;
+          unawaited(_controller.refreshDiagnostics());
+          if (_thumbnailPolls >= 30) {
+            timer.cancel();
+            _thumbnailWaitTimer = null;
+            if (mounted && _thumbnailGeneration != generation) {
+              _thumbnailGeneration = generation;
+              _showProbeMessage(
+                'No se pudo generar la miniatura: Filament no completó ningún frame.',
+              );
+            }
+          }
+        },
+      );
+      return;
+    }
+    if (!shouldGenerateThumbnail(
+      modelReady: _controller.isModelReady,
+      renderedFrames: frames,
+      hasThumbnail: false,
+      alreadyGenerating: _thumbnailGenerating,
+    )) {
+      return;
+    }
+
+    _thumbnailWaitTimer?.cancel();
+    _thumbnailWaitTimer = null;
+    _thumbnailGeneration = generation;
+    _thumbnailGenerating = true;
+    unawaited(_createThumbnail(source, generation));
+  }
+
+  Future<void> _createThumbnail(FileSource source, int generation) async {
+    try {
+      await _recentRecordFuture;
+      if (!mounted ||
+          generation != _controller.loadGeneration ||
+          !_controller.isModelReady) {
+        return;
+      }
+      RecentFile? existing;
+      for (final RecentFile entry in recentsController.entries) {
+        if (entry.uri == source.uri) {
+          existing = entry;
+          break;
+        }
+      }
+      if (existing == null || existing.thumbnailPath != null) return;
+
+      final Uint8List png = await _capturePng(thumbnailSize: 256);
+      if (!mounted || generation != _controller.loadGeneration) return;
+      final String path = await _controller.saveThumbnail(
+        png: png,
+        uri: source.uri,
+      );
+      await recentsController.setThumbnailPath(source.uri, path);
+    } on FilamentException catch (error) {
+      if (mounted && generation == _controller.loadGeneration) {
+        _showProbeMessage('${error.code}: ${error.message}');
+      }
+    } on Exception catch (error) {
+      if (mounted && generation == _controller.loadGeneration) {
+        _showProbeMessage('No se pudo generar la miniatura: $error');
+      }
+    } finally {
+      if (generation == _controller.loadGeneration) {
+        _thumbnailGenerating = false;
+      }
+    }
   }
 
   void _handleControllerChanged() {
     _maybeRecordRecent();
+    _maybeGenerateThumbnail();
     _syncAnimationInfo();
     final String? error = _controller.diagnostics?.boundsError;
     if (error == null) {
@@ -846,6 +973,34 @@ class _ViewerScreenState extends State<ViewerScreen>
         ],
       ),
       _ViewerMenuGroup(
+        id: 'info',
+        label: 'Info',
+        icon: Icons.info_outline_rounded,
+        actions: <_ViewerMenuAction>[
+          _ViewerMenuAction(
+            id: 'model-info',
+            label: 'Datos del modelo',
+            icon: Icons.description_outlined,
+            enabled: canRotate,
+            onTap: _showModelInfo,
+          ),
+        ],
+      ),
+      _ViewerMenuGroup(
+        id: 'capture',
+        label: 'Captura',
+        icon: Icons.photo_camera_outlined,
+        actions: <_ViewerMenuAction>[
+          _ViewerMenuAction(
+            id: 'capture-model',
+            label: 'Captura',
+            icon: Icons.camera_alt_outlined,
+            enabled: canRotate,
+            onTap: _captureScreenshot,
+          ),
+        ],
+      ),
+      _ViewerMenuGroup(
         id: 'developer',
         label: 'Desarrollador',
         icon: Icons.build_outlined,
@@ -925,6 +1080,253 @@ class _ViewerScreenState extends State<ViewerScreen>
     ];
   }
 
+  void _showModelInfo() {
+    unawaited(_openModelInfo());
+  }
+
+  Future<void> _openModelInfo() async {
+    if (!_controller.isModelReady) return;
+    await _controller.refreshDiagnostics();
+    if (!mounted || !_controller.isModelReady) return;
+    final Future<ModelInfo> future = _controller.loadModelInfo();
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (BuildContext sheetContext) {
+          final ViewerDiagnostics? diagnostics = _controller.diagnostics;
+          final List<double?> dimensionsMeters = <double?>[
+            diagnostics?.dimensionX,
+            diagnostics?.dimensionY,
+            diagnostics?.dimensionZ,
+          ];
+          return FutureBuilder<ModelInfo>(
+            future: future,
+            builder: (BuildContext context, AsyncSnapshot<ModelInfo> snapshot) {
+              final Object? error = snapshot.error;
+              final String? errorMessage = error == null
+                  ? null
+                  : error is FilamentException
+                  ? '${error.code}: ${error.message}'
+                  : 'No se pudieron leer los datos: $error';
+              return ModelInfoSheet(
+                info: snapshot.data,
+                unit: _measurementUnit,
+                dimensionsMeters: dimensionsMeters,
+                isLoading: snapshot.connectionState != ConnectionState.done,
+                errorMessage: errorMessage,
+                onRetry: error == null
+                    ? null
+                    : () {
+                        Navigator.of(sheetContext).pop();
+                        _showModelInfo();
+                      },
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _captureScreenshot() async {
+    if (!_controller.isModelReady) return;
+    try {
+      final Uint8List png = await _capturePng();
+      if (!mounted) return;
+      final String fileName = captureFileName(
+        _source.title,
+        DateTime.now(),
+      );
+      final ScreenshotReceipt receipt = await _controller.saveScreenshot(
+        png: png,
+        fileName: fileName,
+      );
+      if (!mounted) return;
+      setState(() => _captureFlash = true);
+      _captureFlashTimer?.cancel();
+      _captureFlashTimer = Timer(const Duration(milliseconds: 180), () {
+        if (mounted) setState(() => _captureFlash = false);
+      });
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 8),
+            content: Row(
+              children: <Widget>[
+                const Expanded(child: Text('Captura guardada')),
+                TextButton(
+                  onPressed: () => unawaited(_showCapturePreview(png)),
+                  child: const Text('Ver'),
+                ),
+                TextButton(
+                  onPressed: () => unawaited(
+                    _shareScreenshot(receipt.shareToken),
+                  ),
+                  child: const Text('Compartir'),
+                ),
+              ],
+            ),
+          ),
+        );
+    } on FilamentException catch (error) {
+      _showProbeMessage('${error.code}: ${error.message}');
+    } on Exception catch (error) {
+      _showProbeMessage('No se pudo crear la captura: $error');
+    }
+  }
+
+  Future<void> _shareScreenshot(String shareToken) async {
+    try {
+      await _controller.shareScreenshot(shareToken);
+    } on FilamentException catch (error) {
+      _showProbeMessage('${error.code}: ${error.message}');
+    }
+  }
+
+  Future<void> _showCapturePreview(Uint8List png) async {
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => Dialog.fullscreen(
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Captura'),
+            actions: <Widget>[
+              IconButton(
+                tooltip: 'Cerrar',
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          body: Center(
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 4,
+              child: Image.memory(png, fit: BoxFit.contain),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<Uint8List> _capturePng({int? thumbnailSize}) async {
+    final ui.Image image = await _captureRenderedImage();
+    try {
+      if (thumbnailSize != null) {
+        return _encodeThumbnail(image, thumbnailSize);
+      }
+      final ByteData? data = await image.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      if (data == null) throw StateError('Flutter no pudo codificar el PNG.');
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } finally {
+      image.dispose();
+    }
+  }
+
+  Future<ui.Image> _captureRenderedImage() async {
+    await WidgetsBinding.instance.endOfFrame;
+    final CapturedFrame nativeFrame = await _controller.capturePixels();
+    await WidgetsBinding.instance.endOfFrame;
+    final BuildContext? boundaryContext = _captureBoundaryKey.currentContext;
+    final RenderObject? renderObject = boundaryContext?.findRenderObject();
+    if (renderObject is! RenderRepaintBoundary ||
+        !renderObject.hasSize ||
+        renderObject.size.isEmpty) {
+      throw StateError('El área del visor todavía no está lista para capturar.');
+    }
+
+    final ui.Image image = await renderObject.toImage(
+      pixelRatio: MediaQuery.devicePixelRatioOf(context),
+    );
+    var imageDisposed = false;
+    try {
+      final ByteData? rgbaData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (rgbaData == null) {
+        throw StateError('No se pudo verificar el contenido de la captura.');
+      }
+      final Uint8List rgba = rgbaData.buffer.asUint8List(
+        rgbaData.offsetInBytes,
+        rgbaData.lengthInBytes,
+      );
+      final bool containsTexture = captureContainsModelPixels(
+        flutterRgba: rgba,
+        flutterWidth: image.width,
+        flutterHeight: image.height,
+        nativeFrame: nativeFrame,
+      );
+      if (containsTexture) return image;
+      if (nativeFrame.modelPixelCount == 0) {
+        throw StateError(
+          'El visor no produjo píxeles visibles del modelo para la captura.',
+        );
+      }
+
+      final int width = image.width;
+      final int height = image.height;
+      final Uint8List composed = compositeNativePixels(
+        backgroundRgba: rgba,
+        width: width,
+        height: height,
+        nativeFrame: nativeFrame,
+      );
+      image.dispose();
+      imageDisposed = true;
+      final Completer<ui.Image> decoded = Completer<ui.Image>();
+      ui.decodeImageFromPixels(
+        composed,
+        width,
+        height,
+        ui.PixelFormat.rgba8888,
+        decoded.complete,
+      );
+      return await decoded.future;
+    } catch (_) {
+      if (!imageDisposed) image.dispose();
+      rethrow;
+    }
+  }
+
+  Future<Uint8List> _encodeThumbnail(ui.Image image, int size) async {
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final ui.Canvas canvas = ui.Canvas(
+      recorder,
+      Rect.fromLTWH(0, 0, size.toDouble(), size.toDouble()),
+    );
+    canvas.drawColor(_themeBackground(context), ui.BlendMode.src);
+    final Size sourceSize = Size(image.width.toDouble(), image.height.toDouble());
+    final Size targetSize = Size.square(size.toDouble());
+    final FittedSizes fit = applyBoxFit(BoxFit.cover, sourceSize, targetSize);
+    final Rect sourceRect = Alignment.center.inscribe(fit.source, Offset.zero & sourceSize);
+    final Rect destinationRect = Alignment.center.inscribe(
+      fit.destination,
+      Offset.zero & targetSize,
+    );
+    canvas.drawImageRect(
+      image,
+      sourceRect,
+      destinationRect,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+    final ui.Image thumbnail = await recorder.endRecording().toImage(size, size);
+    try {
+      final ByteData? data = await thumbnail.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      if (data == null) throw StateError('No se pudo codificar la miniatura.');
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } finally {
+      thumbnail.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope<Object?>(
@@ -936,16 +1338,19 @@ class _ViewerScreenState extends State<ViewerScreen>
           fit: StackFit.expand,
           children: <Widget>[
             Positioned.fill(
-              child: FilamentView(
-                controller: _controller,
-                onCreated: _handleCreated,
-                onTap: _toggleControlsVisibility,
-                onGestureStart: _closeMenu,
-                onCameraMoved: _markViewFree,
-                onCameraReset: _markViewIsometric,
-                borderRadius: 0,
-                clearColor: _clearColorForScene(context),
-                backgroundColor: _sceneSettings.background.color,
+              child: RepaintBoundary(
+                key: _captureBoundaryKey,
+                child: FilamentView(
+                  controller: _controller,
+                  onCreated: _handleCreated,
+                  onTap: _toggleControlsVisibility,
+                  onGestureStart: _closeMenu,
+                  onCameraMoved: _markViewFree,
+                  onCameraReset: _markViewIsometric,
+                  borderRadius: 0,
+                  clearColor: _clearColorForScene(context),
+                  backgroundColor: _sceneSettings.background.color,
+                ),
               ),
             ),
             Positioned.fill(
@@ -1278,6 +1683,15 @@ class _ViewerScreenState extends State<ViewerScreen>
                     ],
                   );
                 },
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _captureFlash ? 0.62 : 0,
+                  duration: const Duration(milliseconds: 80),
+                  child: const ColoredBox(color: Colors.white),
+                ),
               ),
             ),
           ],

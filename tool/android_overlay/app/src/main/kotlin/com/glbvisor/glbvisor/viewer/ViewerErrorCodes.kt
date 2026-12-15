@@ -18,4 +18,7 @@ internal object ViewerErrorCodes {
     const val TRUNCATED = "truncated"
     const val TOO_LARGE = "too_large"
     const val READ_FAILED = "read_failed"
+    const val MODEL_INFO_FAILED = "model_info_failed"
+    const val CAPTURE_FAILED = "capture_failed"
+    const val THUMBNAIL_FAILED = "thumbnail_failed"
 }

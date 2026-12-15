@@ -30,6 +30,13 @@ class RecentFile {
     );
   }
 
+  RecentFile withoutThumbnail() => RecentFile(
+    uri: uri,
+    name: name,
+    sizeBytes: sizeBytes,
+    lastOpenedMs: lastOpenedMs,
+  );
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'uri': uri,
         'name': name,

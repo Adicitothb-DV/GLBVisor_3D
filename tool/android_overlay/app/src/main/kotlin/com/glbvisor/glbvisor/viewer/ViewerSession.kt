@@ -100,6 +100,9 @@ internal class ViewerSession(
 
     private var pendingCreate: MethodChannel.Result? = null
     private var pendingLoad: MethodChannel.Result? = null
+    private var currentModelSource: ModelSource? = null
+    private val modelInfoCache = mutableMapOf<String, GlbModelInfo>()
+    private val pendingModelInfo = mutableMapOf<String, MutableList<MethodChannel.Result>>()
 
     @Volatile
     private var loadToken: Any? = null
@@ -345,6 +348,7 @@ internal class ViewerSession(
 
         val token = Any()
         loadToken = token
+        currentModelSource = source
         pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "Carga reemplazada por otra.", null)
         pendingLoad = result
 
@@ -390,6 +394,83 @@ internal class ViewerSession(
                         mainHandler.post { finishLoad(token, code, message) }
                     }
                 })
+            }
+        }
+    }
+
+    /** Extrae estadísticas del JSON del GLB fuera de los hilos de UI y render. */
+    fun modelInfo(result: MethodChannel.Result) {
+        val source = currentModelSource
+        if (disposed || source == null) {
+            result.error(
+                ViewerErrorCodes.MODEL_INFO_FAILED,
+                "No hay un modelo cargado del que obtener información.",
+                null,
+            )
+            return
+        }
+        val key = source.cacheKey
+        modelInfoCache[key]?.let {
+            result.success(it.toMap())
+            return
+        }
+        val waiting = pendingModelInfo[key]
+        if (waiting != null) {
+            waiting.add(result)
+            return
+        }
+        pendingModelInfo[key] = mutableListOf(result)
+        ioExecutor.execute {
+            val info = try {
+                val buffer = source.prepare(context.applicationContext, flutterAssets)
+                GlbModelInfoParser.parse(
+                    buffer = buffer,
+                    name = source.label.substringAfterLast('/'),
+                    fileSizeBytes = buffer.remaining().toLong(),
+                )
+            } catch (error: OutOfMemoryError) {
+                mainHandler.post {
+                    finishModelInfo(
+                        key,
+                        null,
+                        ViewerErrorCodes.OUT_OF_MEMORY,
+                        "No hay memoria suficiente para leer la información del modelo.",
+                    )
+                }
+                return@execute
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    finishModelInfo(
+                        key,
+                        null,
+                        ViewerErrorCodes.MODEL_INFO_FAILED,
+                        "No se pudo analizar la información del GLB: " +
+                            "${error.javaClass.simpleName}: ${error.message ?: "sin detalle"}",
+                    )
+                }
+                return@execute
+            }
+            mainHandler.post { finishModelInfo(key, info, null, null) }
+        }
+    }
+
+    private fun finishModelInfo(
+        key: String,
+        info: GlbModelInfo?,
+        errorCode: String?,
+        errorMessage: String?,
+    ) {
+        val waiting = pendingModelInfo.remove(key) ?: return
+        if (info != null) modelInfoCache[key] = info
+        waiting.forEach { result ->
+            if (info != null) {
+                result.success(info.toMap())
+            } else {
+                result.error(
+                    errorCode ?: ViewerErrorCodes.MODEL_INFO_FAILED,
+                    errorMessage ?: "No se pudo analizar el modelo.",
+                    null,
+                )
             }
         }
     }
@@ -573,6 +654,92 @@ internal class ViewerSession(
         result.success(null)
     }
 
+    fun capturePixels(result: MethodChannel.Result) {
+        val active = renderer
+        if (disposed || active == null) {
+            result.error(ViewerErrorCodes.CAPTURE_FAILED, "El visor no está listo para capturar.", null)
+            return
+        }
+        renderHandler.post {
+            try {
+                active.capturePixels { captured, error ->
+                    mainHandler.post {
+                        if (captured == null) {
+                            result.error(
+                                ViewerErrorCodes.CAPTURE_FAILED,
+                                "No se pudieron leer los píxeles del visor: " +
+                                    "${error?.javaClass?.simpleName}: ${error?.message ?: "sin detalle"}",
+                                null,
+                            )
+                        } else {
+                            result.success(
+                                mapOf(
+                                    "width" to captured.width,
+                                    "height" to captured.height,
+                                    "rgba" to captured.rgba,
+                                    "modelPixelCount" to captured.modelPixelCount,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.CAPTURE_FAILED,
+                        "No se pudo capturar el visor: ${error.javaClass.simpleName}: " +
+                            (error.message ?: "sin detalle"),
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveScreenshot(fileName: String, png: ByteArray, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.CAPTURE_FAILED, "El visor ya se cerró.", null)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val receipt = ScreenshotFiles.saveScreenshot(context.applicationContext, fileName, png)
+                mainHandler.post { result.success(receipt) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.CAPTURE_FAILED,
+                        "No se pudo guardar la captura: ${error.javaClass.simpleName}: " +
+                            (error.message ?: "sin detalle"),
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveThumbnail(uri: String, png: ByteArray, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.THUMBNAIL_FAILED, "El visor ya se cerró.", null)
+            return
+        }
+        ioExecutor.execute {
+            try {
+                val path = ScreenshotFiles.saveThumbnail(context.applicationContext, uri, png)
+                mainHandler.post { result.success(path) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.THUMBNAIL_FAILED,
+                        "No se pudo guardar la miniatura: ${error.javaClass.simpleName}: " +
+                            (error.message ?: "sin detalle"),
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
     /** Aplica una prueba de aislamiento y vuelve a medir pixeles. */
     fun probeToggle(probe: String, result: MethodChannel.Result) {
         val active = renderer
@@ -631,6 +798,10 @@ internal class ViewerSession(
         loadToken = null
         pendingLoad?.error(ViewerErrorCodes.LOAD_CANCELLED, "El visor se cerro.", null)
         pendingLoad = null
+        pendingModelInfo.values.flatten().forEach {
+            it.error(ViewerErrorCodes.MODEL_INFO_FAILED, "El visor se cerro.", null)
+        }
+        pendingModelInfo.clear()
         pendingCreate?.error(ViewerErrorCodes.ENGINE_ERROR, "El visor se cerro.", null)
         pendingCreate = null
 

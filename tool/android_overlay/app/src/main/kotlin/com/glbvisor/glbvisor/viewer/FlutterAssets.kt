@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import io.flutter.FlutterInjector
 import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -56,13 +57,7 @@ internal class FlutterAssets(context: Context) {
         for (candidate in candidates(assetPath)) {
             try {
                 assets.open(candidate).use { input ->
-                    val bytes = input.readBytes()
-                    return ByteBuffer.allocateDirect(bytes.size)
-                        .order(ByteOrder.nativeOrder())
-                        .apply {
-                            put(bytes)
-                            rewind()
-                        }
+                    return readDirect(input)
                 }
             } catch (error: Throwable) {
                 lastFailure = error
@@ -72,6 +67,32 @@ internal class FlutterAssets(context: Context) {
             "no se pudo abrir ninguno de ${candidates(assetPath)}: " +
                 "${lastFailure?.javaClass?.simpleName}: ${lastFailure?.message ?: "sin mensaje"}",
         )
+    }
+
+    private fun readDirect(input: InputStream): ByteBuffer {
+        val block = ByteArray(64 * 1024)
+        var buffer = ByteBuffer.allocateDirect(block.size).order(ByteOrder.nativeOrder())
+        while (true) {
+            val read = input.read(block)
+            if (read < 0) break
+            if (read == 0) continue
+            if (buffer.remaining() < read) {
+                val required = buffer.position().toLong() + read
+                require(required <= GlbValidation.MAX_FILE_BYTES) {
+                    "El asset supera el límite de ${GlbValidation.MAX_FILE_BYTES} bytes."
+                }
+                val capacity = maxOf(buffer.capacity().toLong() * 2L, required)
+                    .coerceAtMost(GlbValidation.MAX_FILE_BYTES)
+                    .toInt()
+                val expanded = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder())
+                buffer.flip()
+                expanded.put(buffer)
+                buffer = expanded
+            }
+            buffer.put(block, 0, read)
+        }
+        buffer.flip()
+        return buffer
     }
 
     fun readOrNull(assetPath: String): ByteBuffer? = try {

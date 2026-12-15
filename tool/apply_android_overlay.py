@@ -48,6 +48,19 @@ def copy_proguard() -> None:
     print(f"copiado {target.relative_to(ROOT)}")
 
 
+def copy_resources() -> None:
+    """Copia recursos nativos necesarios para compartir capturas."""
+    source_root = OVERLAY / "app" / "src" / "main" / "res"
+    target_root = ANDROID / "app" / "src" / "main" / "res"
+    for path in sorted(source_root.rglob("*")):
+        if not path.is_file():
+            continue
+        target = target_root / path.relative_to(source_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        print(f"copiado {target.relative_to(ROOT)}")
+
+
 def find_gradle() -> pathlib.Path:
     for name in ("build.gradle.kts", "build.gradle"):
         candidate = ANDROID / "app" / name
@@ -149,6 +162,7 @@ def patch_gradle() -> None:
 
 
 MANIFEST_MARKER = "<!-- GLBVisor abrir con: no editar a mano -->"
+FILE_PROVIDER_MARKER = "<!-- GLBVisor FileProvider: no editar a mano -->"
 
 
 def patch_manifest() -> None:
@@ -163,6 +177,25 @@ def patch_manifest() -> None:
             f'android:launchMode="{launch_mode}"',
             'android:launchMode="singleTop"',
         )
+
+    if FILE_PROVIDER_MARKER not in text:
+        provider = (
+            f"\n        {FILE_PROVIDER_MARKER}\n"
+            "        <provider\n"
+            '            android:name="androidx.core.content.FileProvider"\n'
+            '            android:authorities="${applicationId}.fileprovider"\n'
+            '            android:exported="false"\n'
+            '            android:grantUriPermissions="true">\n'
+            "            <meta-data\n"
+            '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+            '                android:resource="@xml/file_paths" />\n'
+            "        </provider>\n"
+        )
+        application_end = "    </application>"
+        provider_index = text.find(application_end)
+        if provider_index < 0:
+            fail(f"No se encontro el cierre de application en {path}")
+        text = text[:provider_index] + provider + text[provider_index:]
 
     if MANIFEST_MARKER in text:
         path.write_text(text)
@@ -255,6 +288,7 @@ def main() -> None:
         fail("La carpeta android/ no existe. Ejecuta primero el workflow Bootstrap Android.")
     copy_kotlin()
     copy_proguard()
+    copy_resources()
     patch_gradle()
     patch_manifest()
     ensure_unit_test_support()

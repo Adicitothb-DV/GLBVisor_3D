@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 
 import 'picked_file.dart';
 import 'viewer_animation.dart';
+import 'model_info.dart';
 
 /// Codigos de error que envia el lado nativo. Deben coincidir con
 /// `ViewerErrorCodes.kt`.
@@ -19,6 +22,9 @@ abstract final class ViewerErrorCodes {
   static const String truncated = 'truncated';
   static const String tooLarge = 'too_large';
   static const String readFailed = 'read_failed';
+  static const String modelInfoFailed = 'model_info_failed';
+  static const String captureFailed = 'capture_failed';
+  static const String thumbnailFailed = 'thumbnail_failed';
 }
 
 /// Error del visor nativo con un codigo estable y un mensaje legible.
@@ -273,6 +279,34 @@ class ViewerDiagnostics {
   }
 }
 
+class CapturedFrame {
+  const CapturedFrame({
+    required this.width,
+    required this.height,
+    required this.rgba,
+    required this.modelPixelCount,
+  });
+
+  final int width;
+  final int height;
+  final Uint8List rgba;
+  final int modelPixelCount;
+}
+
+class ScreenshotReceipt {
+  const ScreenshotReceipt({
+    required this.fileName,
+    required this.shareToken,
+    required this.savedToPictures,
+    this.mediaUri,
+  });
+
+  final String fileName;
+  final String shareToken;
+  final bool savedToPictures;
+  final String? mediaUri;
+}
+
 /// Envoltura tipada del MethodChannel "glbvisor/viewer".
 class FilamentChannel {
   const FilamentChannel();
@@ -299,8 +333,112 @@ class FilamentChannel {
   }
 
   /// Carga un GLB del telefono. Los bytes no pasan por el canal.
-  Future<void> loadModelUri(String uri) {
-    return _invoke<void>('loadModelUri', <String, Object?>{'uri': uri});
+  Future<void> loadModelUri(String uri, {String? name}) {
+    return _invoke<void>('loadModelUri', <String, Object?>{
+      'uri': uri,
+      if (name != null) 'name': name,
+    });
+  }
+
+  Future<ModelInfo> modelInfo() async {
+    final Object? raw = await _invoke<Object?>('modelInfo');
+    try {
+      return ModelInfo.fromMap(raw);
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.modelInfoFailed,
+        'La información recibida del modelo no es válida: ${error.message}',
+      );
+    }
+  }
+
+  Future<CapturedFrame> capturePixels() async {
+    final Map<Object?, Object?>? raw = await _invoke<Map<Object?, Object?>>(
+      'capturePixels',
+    );
+    if (raw == null ||
+        raw['width'] is! num ||
+        raw['height'] is! num ||
+        raw['modelPixelCount'] is! num ||
+        raw['rgba'] is! Uint8List) {
+      throw const FilamentException(
+        ViewerErrorCodes.captureFailed,
+        'La lectura de píxeles del visor no es válida.',
+      );
+    }
+    final int width = (raw['width']! as num).toInt();
+    final int height = (raw['height']! as num).toInt();
+    final Uint8List rgba = raw['rgba']! as Uint8List;
+    if (width <= 0 ||
+        height <= 0 ||
+        rgba.length != width * height * 4) {
+      throw const FilamentException(
+        ViewerErrorCodes.captureFailed,
+        'El tamaño de la lectura de píxeles no coincide.',
+      );
+    }
+    return CapturedFrame(
+      width: width,
+      height: height,
+      rgba: rgba,
+      modelPixelCount: (raw['modelPixelCount']! as num).toInt(),
+    );
+  }
+
+  Future<ScreenshotReceipt> saveScreenshot({
+    required Uint8List png,
+    required String fileName,
+  }) async {
+    final Map<Object?, Object?>? raw = await _invoke<Map<Object?, Object?>>(
+      'saveScreenshot',
+      <String, Object?>{'png': png, 'fileName': fileName},
+    );
+    if (raw == null ||
+        raw['fileName'] is! String ||
+        raw['shareToken'] is! String ||
+        raw['savedToPictures'] is! bool) {
+      throw const FilamentException(
+        ViewerErrorCodes.captureFailed,
+        'El sistema no devolvió el resultado del guardado.',
+      );
+    }
+    return ScreenshotReceipt(
+      fileName: raw['fileName']! as String,
+      shareToken: raw['shareToken']! as String,
+      savedToPictures: raw['savedToPictures']! as bool,
+      mediaUri: raw['mediaUri'] is String ? raw['mediaUri']! as String : null,
+    );
+  }
+
+  Future<void> shareScreenshot(String shareToken) {
+    return _invoke<void>(
+      'shareScreenshot',
+      <String, Object?>{'shareToken': shareToken},
+    );
+  }
+
+  Future<String> saveThumbnail({
+    required Uint8List png,
+    required String uri,
+  }) async {
+    final String? path = await _invoke<String>(
+      'saveThumbnail',
+      <String, Object?>{'png': png, 'uri': uri},
+    );
+    if (path == null || path.isEmpty) {
+      throw const FilamentException(
+        ViewerErrorCodes.thumbnailFailed,
+        'El sistema no devolvió la ruta de la miniatura.',
+      );
+    }
+    return path;
+  }
+
+  Future<void> deleteThumbnail(String uri) {
+    return _invoke<void>(
+      'deleteThumbnail',
+      <String, Object?>{'uri': uri},
+    );
   }
 
   Future<int> createViewer({

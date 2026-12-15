@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
 import 'data/filament_channel.dart';
 import 'data/viewer_animation.dart';
+import 'data/model_info.dart';
 import 'data/viewer_source.dart';
 
 enum ViewerStatus { idle, creating, loading, ready, error }
@@ -30,6 +32,9 @@ class ViewerController extends ChangeNotifier {
   int? _heightPx;
   ViewerDiagnostics? _diagnostics;
   ViewerAnimationInfo? _animationInfo;
+  ModelInfo? _modelInfo;
+  Future<ModelInfo>? _modelInfoFuture;
+  int _modelInfoGeneration = -1;
   String? _probeMessage;
   ViewerSource? _source;
   bool _refreshingAnimationInfo = false;
@@ -49,6 +54,7 @@ class ViewerController extends ChangeNotifier {
   String get backgroundMode => _backgroundMode;
   ViewerDiagnostics? get diagnostics => _diagnostics;
   ViewerAnimationInfo? get animationInfo => _animationInfo;
+  ModelInfo? get modelInfo => _modelInfo;
 
   ViewerSource? get source => _source;
 
@@ -126,6 +132,9 @@ class ViewerController extends ChangeNotifier {
     _source = source;
     final int generation = ++_loadGeneration;
     _animationInfo = null;
+    _modelInfo = null;
+    _modelInfoFuture = null;
+    _modelInfoGeneration = generation;
     _status = ViewerStatus.loading;
     _clearError();
     _notify();
@@ -133,7 +142,7 @@ class ViewerController extends ChangeNotifier {
       if (source is AssetSource) {
         await _channel.loadModelAsset(source.assetPath);
       } else if (source is FileSource) {
-        await _channel.loadModelUri(source.uri);
+        await _channel.loadModelUri(source.uri, name: source.name);
       }
       if (_disposed || generation != _loadGeneration) return;
       _status = ViewerStatus.ready;
@@ -203,6 +212,64 @@ class ViewerController extends ChangeNotifier {
       _refreshingAnimationInfo = false;
     }
   }
+
+  Future<ModelInfo> loadModelInfo() {
+    if (_disposed || !isModelReady) {
+      return Future<ModelInfo>.error(
+        const FilamentException(
+          ViewerErrorCodes.modelInfoFailed,
+          'El modelo todavía no está listo.',
+        ),
+      );
+    }
+    final ModelInfo? cachedInfo = _modelInfo;
+    if (cachedInfo != null && _modelInfoGeneration == _loadGeneration) {
+      return Future<ModelInfo>.value(cachedInfo);
+    }
+    final Future<ModelInfo>? current = _modelInfoFuture;
+    if (current != null && _modelInfoGeneration == _loadGeneration) {
+      return current;
+    }
+
+    final int generation = _loadGeneration;
+    _modelInfoGeneration = generation;
+    late final Future<ModelInfo> tracked;
+    tracked = _channel.modelInfo().then((ModelInfo info) {
+      if (_disposed || generation != _loadGeneration || !isModelReady) {
+        throw const FilamentException(
+          ViewerErrorCodes.loadCancelled,
+          'La carga del modelo cambió antes de recibir su información.',
+        );
+      }
+      _modelInfo = info;
+      return info;
+    }).whenComplete(() {
+      if (identical(_modelInfoFuture, tracked)) _modelInfoFuture = null;
+    });
+    _modelInfoFuture = tracked;
+    return tracked;
+  }
+
+  Future<CapturedFrame> capturePixels() => _channel.capturePixels();
+
+  Future<ScreenshotReceipt> saveScreenshot({
+    required Uint8List png,
+    required String fileName,
+  }) {
+    return _channel.saveScreenshot(png: png, fileName: fileName);
+  }
+
+  Future<void> shareScreenshot(String shareToken) =>
+      _channel.shareScreenshot(shareToken);
+
+  Future<String> saveThumbnail({
+    required Uint8List png,
+    required String uri,
+  }) {
+    return _channel.saveThumbnail(png: png, uri: uri);
+  }
+
+  Future<void> deleteThumbnail(String uri) => _channel.deleteThumbnail(uri);
 
   Future<bool> playAnimation(int index) {
     return _animationAction(() => _channel.playAnimation(index));

@@ -13,6 +13,7 @@ class _FakeChannel extends FilamentChannel {
 
   final bool available;
   final List<String> releasedUris = <String>[];
+  final List<String> deletedThumbnailUris = <String>[];
 
   @override
   Future<bool> checkUri(String uri) async => available;
@@ -20,6 +21,11 @@ class _FakeChannel extends FilamentChannel {
   @override
   Future<void> releaseUri(String uri) async {
     releasedUris.add(uri);
+  }
+
+  @override
+  Future<void> deleteThumbnail(String uri) async {
+    deletedThumbnailUris.add(uri);
   }
 }
 
@@ -70,6 +76,36 @@ Future<void> _pumpHome(
 }
 
 void main() {
+  test('quitar una entrada o borrar todo elimina sus miniaturas', () async {
+    final RecentsStore store = RecentsStore(storage: InMemoryRecentsStorage());
+    final RecentFile first = RecentFile(
+      uri: 'content://docs/first',
+      name: 'first.glb',
+      sizeBytes: 123,
+      lastOpenedMs: 1,
+      thumbnailPath: '/private/thumbs/first.png',
+    );
+    final RecentFile second = RecentFile(
+      uri: 'content://docs/second',
+      name: 'second.glb',
+      sizeBytes: 456,
+      lastOpenedMs: 2,
+      thumbnailPath: '/private/thumbs/second.png',
+    );
+    await store.add(first);
+    await store.add(second);
+    final _FakeChannel channel = _FakeChannel();
+    final RecentsController controller = RecentsController(
+      store: store,
+      channel: channel,
+    );
+
+    await controller.remove(first);
+    expect(channel.deletedThumbnailUris, <String>[first.uri]);
+    await controller.clear();
+    expect(channel.deletedThumbnailUris, <String>[first.uri, second.uri]);
+  });
+
   testWidgets('muestra el estado vacío de Recientes', (
     WidgetTester tester,
   ) async {

@@ -94,13 +94,23 @@ class RecentsController extends ChangeNotifier {
         !shouldAddToRecents(persistable: persistable, uri: resolvedUri)) {
       return;
     }
+    RecentFile? previous;
+    for (final RecentFile item in _store.entries) {
+      if (item.uri == resolvedUri) {
+        previous = item;
+        break;
+      }
+    }
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
     final RecentFile entry = RecentFile(
       uri: resolvedUri,
       name: name.trim().isEmpty ? 'modelo.glb' : name.trim(),
       sizeBytes: sizeBytes,
       lastOpenedMs: DateTime.now().millisecondsSinceEpoch,
+      thumbnailPath: previous?.thumbnailPath,
     );
     await _store.add(entry);
+    await _deleteDiscardedThumbnails(before);
     await _releaseDiscardedUris();
     _notify();
   }
@@ -115,10 +125,31 @@ class RecentsController extends ChangeNotifier {
       shouldAdd(persistable: persistable, uri: uri);
 
   Future<void> add(RecentFile file) async {
-    await _store.add(file);
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
+    final RecentFile? existing = _entryForUri(file.uri);
+    final RecentFile toStore = file.thumbnailPath == null &&
+            existing?.thumbnailPath != null
+        ? file.copyWith(thumbnailPath: existing!.thumbnailPath)
+        : file;
+    await _store.add(toStore);
+    await _deleteDiscardedThumbnails(before);
     await _releaseDiscardedUris();
     _notify();
     unawaited(_checkAvailability());
+  }
+
+  Future<void> setThumbnailPath(String uri, String path) async {
+    final RecentFile? existing = _entryForUri(uri);
+    if (existing == null) {
+      await _deleteThumbnail(uri);
+      return;
+    }
+    if (existing.thumbnailPath == path) return;
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
+    await _store.add(existing.copyWith(thumbnailPath: path));
+    await _deleteDiscardedThumbnails(before);
+    await _releaseDiscardedUris();
+    _notify();
   }
 
   Future<void> addRecent(RecentFile file) => add(file);
@@ -129,20 +160,24 @@ class RecentsController extends ChangeNotifier {
   Future<void> insert(RecentFile file) => add(file);
 
   Future<void> remove(RecentFile file, {bool releasePermission = true}) async {
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
     final bool existed = _store.entries.any(
       (RecentFile entry) => entry.uri == file.uri,
     );
     await _store.remove(file);
+    await _deleteDiscardedThumbnails(before);
     _availability.remove(file.uri);
     if (existed && releasePermission) await _releaseUri(file.uri);
     _notify();
   }
 
   Future<void> removeUri(String uri) async {
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
     final bool existed = _store.entries.any(
       (RecentFile entry) => entry.uri == uri,
     );
     await _store.removeUri(uri);
+    await _deleteDiscardedThumbnails(before);
     _availability.remove(uri);
     if (existed) await _releaseUri(uri);
     _notify();
@@ -150,8 +185,10 @@ class RecentsController extends ChangeNotifier {
 
   Future<void> removeAt(int index) async {
     if (index < 0 || index >= _store.entries.length) return;
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
     final RecentFile file = _store.entries[index];
     await _store.removeAt(index);
+    await _deleteDiscardedThumbnails(before);
     _availability.remove(file.uri);
     await _releaseUri(file.uri);
     _notify();
@@ -172,11 +209,13 @@ class RecentsController extends ChangeNotifier {
   Future<void> deleteAt(int index) => removeAt(index);
 
   Future<void> clear() async {
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
     final List<String> uris = _store.entries
         .map((RecentFile file) => file.uri)
         .where(isSupportedFileUri)
         .toList(growable: false);
     await _store.clear();
+    await _deleteDiscardedThumbnails(before);
     for (final String uri in uris) {
       await _releaseUri(uri);
     }
@@ -223,6 +262,39 @@ class RecentsController extends ChangeNotifier {
           stack: stackTrace,
           library: 'recientes',
           context: ErrorDescription('al liberar permiso de $uri'),
+        ),
+      );
+    }
+  }
+
+  RecentFile? _entryForUri(String uri) {
+    for (final RecentFile entry in _store.entries) {
+      if (entry.uri == uri) return entry;
+    }
+    return null;
+  }
+
+  Future<void> _deleteDiscardedThumbnails(List<RecentFile> before) async {
+    final Set<String> retainedUris = _store.entries
+        .map((RecentFile entry) => entry.uri)
+        .toSet();
+    for (final RecentFile entry in before) {
+      if (entry.thumbnailPath != null && !retainedUris.contains(entry.uri)) {
+        await _deleteThumbnail(entry.uri);
+      }
+    }
+  }
+
+  Future<void> _deleteThumbnail(String uri) async {
+    try {
+      await _channel.deleteThumbnail(uri);
+    } on FilamentException catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'recientes',
+          context: const ErrorDescription('al borrar la miniatura de un modelo'),
         ),
       );
     }

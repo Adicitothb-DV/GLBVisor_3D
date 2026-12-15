@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.google.android.filament.utils.Utils
 import io.flutter.embedding.engine.FlutterEngine
@@ -15,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import io.flutter.view.TextureRegistry
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executors
 
 /**
  * Plugin local: expone el visor nativo por el canal "glbvisor/viewer".
@@ -76,6 +79,10 @@ class GlbVisorViewerPlugin :
     private var textureRegistry: TextureRegistry? = null
     private var channel: MethodChannel? = null
     private var session: ViewerSession? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val fileIoExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "glbvisor-files")
+    }
 
     /** Respuesta pendiente del selector de archivos. */
     private var pendingPick: MethodChannel.Result? = null
@@ -102,6 +109,7 @@ class GlbVisorViewerPlugin :
         channel = null
         session?.dispose(null)
         session = null
+        fileIoExecutor.shutdown()
         context = null
         textureRegistry = null
         if (current === this) current = null
@@ -205,6 +213,12 @@ class GlbVisorViewerPlugin :
             "resize" -> resize(call, result)
             "loadModelAsset" -> loadModelAsset(call, result)
             "loadModelUri" -> loadModelUri(call, result)
+            "modelInfo" -> modelInfo(result)
+            "capturePixels" -> capturePixels(result)
+            "saveScreenshot" -> saveScreenshot(call, result)
+            "shareScreenshot" -> shareScreenshot(call, result)
+            "saveThumbnail" -> saveThumbnail(call, result)
+            "deleteThumbnail" -> deleteThumbnail(call, result)
             "setAutoRotate" -> setAutoRotate(call, result)
             "animationInfo" -> animationInfo(result)
             "playAnimation" -> playAnimation(call, result)
@@ -460,10 +474,95 @@ class GlbVisorViewerPlugin :
             return invalid(result, "uri", "una URI con esquema content:// o file://", uriValue)
         }
         val nameValue = call.argument<Any?>("name")
-        val name = ChannelArgs.text(nameValue)
+        val name = if (nameValue == null) {
+            null
+        } else {
+            ChannelArgs.text(nameValue)
+                ?: return invalid(result, "name", "un nombre de archivo no vacio", nameValue)
+        }
 
         val active = session ?: return notReady(result)
         active.loadModelUri(uri, name, result)
+    }
+
+    private fun modelInfo(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.modelInfo(result)
+    }
+
+    private fun capturePixels(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.capturePixels(result)
+    }
+
+    private fun saveScreenshot(call: MethodCall, result: MethodChannel.Result) {
+        val nameValue = call.argument<Any?>("fileName")
+        val fileName = ChannelArgs.text(nameValue)
+            ?: return invalid(result, "fileName", "un nombre PNG no vacio", nameValue)
+        val pngValue = call.argument<Any?>("png")
+        val png = pngValue as? ByteArray
+            ?: return invalid(result, "png", "bytes PNG", pngValue)
+        val active = session ?: return notReady(result)
+        active.saveScreenshot(fileName, png, result)
+    }
+
+    private fun shareScreenshot(call: MethodCall, result: MethodChannel.Result) {
+        val tokenValue = call.argument<Any?>("shareToken")
+        val token = ChannelArgs.text(tokenValue)
+            ?: return invalid(result, "shareToken", "un identificador de captura", tokenValue)
+        val currentActivity = activity
+            ?: return result.error(
+                ViewerErrorCodes.CAPTURE_FAILED,
+                "La pantalla no está disponible para compartir.",
+                null,
+            )
+        try {
+            ScreenshotFiles.shareScreenshot(currentActivity, token)
+            result.success(null)
+        } catch (error: Throwable) {
+            result.error(
+                ViewerErrorCodes.CAPTURE_FAILED,
+                "No se pudo compartir la captura: ${describeThrowable(error)}",
+                null,
+            )
+        }
+    }
+
+    private fun saveThumbnail(call: MethodCall, result: MethodChannel.Result) {
+        val uriValue = call.argument<Any?>("uri")
+        val uri = ChannelArgs.text(uriValue)
+            ?: return invalid(result, "uri", "una URI de modelo no vacia", uriValue)
+        val pngValue = call.argument<Any?>("png")
+        val png = pngValue as? ByteArray
+            ?: return invalid(result, "png", "bytes PNG", pngValue)
+        val active = session ?: return notReady(result)
+        active.saveThumbnail(uri, png, result)
+    }
+
+    private fun deleteThumbnail(call: MethodCall, result: MethodChannel.Result) {
+        val uriValue = call.argument<Any?>("uri")
+        val uri = ChannelArgs.text(uriValue)
+            ?: return invalid(result, "uri", "una URI de modelo no vacia", uriValue)
+        val currentContext = context
+            ?: return result.error(
+                ViewerErrorCodes.THUMBNAIL_FAILED,
+                "El plugin no está adjunto al motor de Flutter.",
+                null,
+            )
+        fileIoExecutor.execute {
+            try {
+                ScreenshotFiles.deleteThumbnail(currentContext.applicationContext, uri)
+                mainHandler.post { result.success(null) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.THUMBNAIL_FAILED,
+                        "No se pudo borrar la miniatura: ${describeThrowable(error)}",
+                        null,
+                    )
+                }
+            }
+        }
     }
 
     private fun setAutoRotate(call: MethodCall, result: MethodChannel.Result) {

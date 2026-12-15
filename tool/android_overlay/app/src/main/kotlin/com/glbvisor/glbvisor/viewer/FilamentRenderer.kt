@@ -1,6 +1,8 @@
 package com.glbvisor.glbvisor.viewer
 
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
@@ -19,6 +21,7 @@ import com.google.android.filament.utils.KTX1Loader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.cos
 import kotlin.math.ceil
 import kotlin.math.max
@@ -30,6 +33,13 @@ internal interface LoadListener {
     fun onReady()
     fun onError(code: String, message: String)
 }
+
+internal data class CapturedPixels(
+    val width: Int,
+    val height: Int,
+    val rgba: ByteArray,
+    val modelPixelCount: Int,
+)
 
 /**
  * Duenio de todos los objetos de Filament. Se construye y se usa UNICAMENTE en
@@ -60,6 +70,7 @@ internal class FilamentRenderer(
         private const val AUTO_ROTATE_RESUME_DELAY_NANOS = 2_000_000_000L
         private const val DIAGNOSTIC_WINDOW_NANOS = 1_000_000_000L
         private const val TRANSPARENT_ALPHA_THRESHOLD = 8
+        private const val MAX_CAPTURE_BYTES = 64L * 1024 * 1024
 
         /** Nombres de las pruebas de aislamiento que llegan desde Dart. */
         const val PROBE_CULLING = "culling"
@@ -110,6 +121,12 @@ internal class FilamentRenderer(
 
     private val choreographer = Choreographer.getInstance()
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos -> onFrame(frameTimeNanos) }
+    private val captureThread = lazy(LazyThreadSafetyMode.NONE) {
+        HandlerThread("glbvisor-capture").apply { start() }
+    }
+    private val captureHandler by lazy(LazyThreadSafetyMode.NONE) {
+        Handler(captureThread.value.looper)
+    }
 
     private var swapChain: SwapChain? = null
     private var indirectLight: IndirectLight? = null
@@ -181,6 +198,9 @@ internal class FilamentRenderer(
 
     /** Medicion de pixeles: pedida por boton, se ejecuta una sola vez. */
     private var measurePending = false
+    private var capturePending: ((CapturedPixels?, Throwable?) -> Unit)? = null
+    private val captureCompletion =
+        AtomicReference<((CapturedPixels?, Throwable?) -> Unit)?>(null)
     private var pixelResult: PixelProbe.Result? = null
     private var pixelReadBuffer: ByteBuffer? = null
 
@@ -439,6 +459,20 @@ internal class FilamentRenderer(
     /** Pide una lectura del frame completo; se hace en el proximo dibujo. */
     fun measurePixels() {
         measurePending = true
+        requestRender()
+    }
+
+    /** Captura el siguiente frame dentro del ciclo beginFrame/endFrame. */
+    fun capturePixels(callback: (CapturedPixels?, Throwable?) -> Unit) {
+        if (swapChain == null) {
+            callback(null, IllegalStateException("La superficie del visor no está lista."))
+            return
+        }
+        if (capturePending != null || captureCompletion.get() != null) {
+            callback(null, IllegalStateException("Ya hay una captura en curso."))
+            return
+        }
+        capturePending = callback
         requestRender()
     }
 
@@ -727,6 +761,14 @@ internal class FilamentRenderer(
                 measurePending = false
                 measureCurrentFrame()
             }
+            capturePending?.let { callback ->
+                capturePending = null
+                try {
+                    readCurrentPixels(callback)
+                } catch (error: Throwable) {
+                    callback(null, error)
+                }
+            }
         } catch (error: Throwable) {
             Log.w(TAG, "render fallo", error)
         } finally {
@@ -781,6 +823,57 @@ internal class FilamentRenderer(
                 error = "${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}",
             )
             Log.w(TAG, "readPixels fallo", error)
+        }
+    }
+
+    private fun readCurrentPixels(callback: (CapturedPixels?, Throwable?) -> Unit) {
+        val viewport = view.viewport
+        val pixelWidth = viewport.width.takeIf { it > 0 } ?: width
+        val pixelHeight = viewport.height.takeIf { it > 0 } ?: height
+        val byteCount = pixelWidth.toLong() * pixelHeight.toLong() * 4L
+        check(pixelWidth > 0 && pixelHeight > 0 && byteCount <= MAX_CAPTURE_BYTES) {
+            "La resolución del visor supera el límite de captura."
+        }
+        val buffer = ByteBuffer.allocateDirect(byteCount.toInt()).order(ByteOrder.nativeOrder())
+        val background = clearRgb.copyOf()
+        check(captureCompletion.compareAndSet(null, callback)) {
+            "Ya hay una captura de píxeles pendiente."
+        }
+        val descriptor = PixelBufferDescriptor(
+            buffer,
+            Texture.Format.RGBA,
+            Texture.Type.UBYTE,
+            1,
+            0,
+            0,
+            0,
+            captureHandler,
+            Runnable {
+                val completion = captureCompletion.getAndSet(null) ?: return@Runnable
+                try {
+                    buffer.rewind()
+                    val bytes = ByteArray(byteCount.toInt())
+                    buffer.get(bytes)
+                    val result = PixelProbe.analyze(bytes, pixelWidth, pixelHeight, background)
+                    completion(
+                        CapturedPixels(
+                            width = pixelWidth,
+                            height = pixelHeight,
+                            rgba = bytes,
+                            modelPixelCount = result.different,
+                        ),
+                        null,
+                    )
+                } catch (error: Throwable) {
+                    completion(null, error)
+                }
+            },
+        )
+        try {
+            renderer.readPixels(0, 0, pixelWidth, pixelHeight, descriptor)
+        } catch (error: Throwable) {
+            captureCompletion.getAndSet(null)?.invoke(null, error)
+            throw error
         }
     }
 
@@ -1098,6 +1191,10 @@ internal class FilamentRenderer(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        capturePending?.invoke(null, IllegalStateException("El visor se cerró durante la captura."))
+        capturePending = null
+        captureCompletion.getAndSet(null)
+            ?.invoke(null, IllegalStateException("El visor se cerró durante la captura."))
         animationTimeline.reset()
         selectedAnimationIndex = -1
         choreographer.removeFrameCallback(frameCallback)
@@ -1123,6 +1220,7 @@ internal class FilamentRenderer(
         engine.entityManager.destroy(cameraEntity)
         engine.entityManager.destroy(lightEntity)
         engine.destroy()
+        if (captureThread.isInitialized()) captureThread.value.quitSafely()
     }
 
     /** Guarda los bytes lineales del fondo, para comparar contra la lectura. */

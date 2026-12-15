@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -448,7 +449,7 @@ class _RecentCard extends StatelessWidget {
                 action: SnackBarAction(
                   label: 'Deshacer',
                   onPressed: () {
-                    unawaited(_controller.add(file));
+                    unawaited(_controller.add(file.withoutThumbnail()));
                   },
                 ),
               ),
@@ -488,7 +489,6 @@ class _RecentCard extends StatelessWidget {
                 ),
                 child: Row(
                   children: <Widget>[
-                    // Placeholder de miniatura futura.
                     Container(
                       width: 48,
                       height: 48,
@@ -496,9 +496,29 @@ class _RecentCard extends StatelessWidget {
                         color: palette.accent.withValues(alpha: 0.10),
                         borderRadius: AppRadius.smAll,
                       ),
-                      child: Icon(
-                        Icons.view_in_ar_rounded,
-                        color: palette.accent,
+                      child: ClipRRect(
+                        borderRadius: AppRadius.smAll,
+                        child: file.thumbnailPath == null
+                            ? Icon(
+                                Icons.view_in_ar_rounded,
+                                color: palette.accent,
+                              )
+                            : Image.file(
+                                File(file.thumbnailPath!),
+                                width: 48,
+                                height: 48,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                                errorBuilder:
+                                    (
+                                      BuildContext context,
+                                      Object error,
+                                      StackTrace? stackTrace,
+                                    ) => Icon(
+                                      Icons.view_in_ar_rounded,
+                                      color: palette.accent,
+                                    ),
+                              ),
                       ),
                     ),
                     const SizedBox(width: AppSpacing.md),
