@@ -206,6 +206,12 @@ class GlbVisorViewerPlugin :
             "loadModelAsset" -> loadModelAsset(call, result)
             "loadModelUri" -> loadModelUri(call, result)
             "setAutoRotate" -> setAutoRotate(call, result)
+            "animationInfo" -> animationInfo(result)
+            "playAnimation" -> playAnimation(call, result)
+            "pauseAnimation" -> pauseAnimation(result)
+            "seekAnimation" -> seekAnimation(call, result)
+            "setAnimationSpeed" -> setAnimationSpeed(call, result)
+            "setAnimationLoop" -> setAnimationLoop(call, result)
             "setClearColor" -> setClearColor(call, result)
             "setBackgroundMode" -> setBackgroundMode(call, result)
             "setLighting" -> setLighting(call, result)
@@ -467,6 +473,48 @@ class GlbVisorViewerPlugin :
 
         val active = session ?: return notReady(result)
         active.setAutoRotate(enabled, result)
+    }
+
+    private fun animationInfo(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.animationInfo(result)
+    }
+
+    private fun playAnimation(call: MethodCall, result: MethodChannel.Result) {
+        val indexValue = call.argument<Any?>("index")
+        val index = ChannelArgs.animationIndex(indexValue)
+            ?: return invalid(result, "index", "un entero no negativo", indexValue)
+        val active = session ?: return notReady(result)
+        active.playAnimation(index, result)
+    }
+
+    private fun pauseAnimation(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.pauseAnimation(result)
+    }
+
+    private fun seekAnimation(call: MethodCall, result: MethodChannel.Result) {
+        val timeValue = call.argument<Any?>("time")
+        val time = ChannelArgs.decimal(timeValue, 0.0, Float.MAX_VALUE.toDouble())
+            ?: return invalid(result, "time", "un Number finito no negativo", timeValue)
+        val active = session ?: return notReady(result)
+        active.seekAnimation(time, result)
+    }
+
+    private fun setAnimationSpeed(call: MethodCall, result: MethodChannel.Result) {
+        val speedValue = call.argument<Any?>("speed")
+        val speed = ChannelArgs.animationSpeed(speedValue)
+            ?: return invalid(result, "speed", "0.5, 1 o 2", speedValue)
+        val active = session ?: return notReady(result)
+        active.setAnimationSpeed(speed, result)
+    }
+
+    private fun setAnimationLoop(call: MethodCall, result: MethodChannel.Result) {
+        val enabledValue = call.argument<Any?>("enabled")
+        val enabled = ChannelArgs.flag(enabledValue)
+            ?: return invalid(result, "enabled", "true o false", enabledValue)
+        val active = session ?: return notReady(result)
+        active.setAnimationLoop(enabled, result)
     }
 
     private fun setClearColor(call: MethodCall, result: MethodChannel.Result) {

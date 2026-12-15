@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'data/filament_channel.dart';
+import 'data/viewer_animation.dart';
 import 'data/viewer_source.dart';
 
 enum ViewerStatus { idle, creating, loading, ready, error }
@@ -28,8 +29,10 @@ class ViewerController extends ChangeNotifier {
   int? _widthPx;
   int? _heightPx;
   ViewerDiagnostics? _diagnostics;
+  ViewerAnimationInfo? _animationInfo;
   String? _probeMessage;
   ViewerSource? _source;
+  bool _refreshingAnimationInfo = false;
 
   /// Cada carga incrementa el contador. Las respuestas de una carga vieja se
   /// descartan cuando el usuario abre otro archivo.
@@ -45,6 +48,7 @@ class ViewerController extends ChangeNotifier {
   bool get autoRotate => _autoRotate;
   String get backgroundMode => _backgroundMode;
   ViewerDiagnostics? get diagnostics => _diagnostics;
+  ViewerAnimationInfo? get animationInfo => _animationInfo;
 
   ViewerSource? get source => _source;
 
@@ -121,6 +125,7 @@ class ViewerController extends ChangeNotifier {
     if (_disposed || _textureId == null) return;
     _source = source;
     final int generation = ++_loadGeneration;
+    _animationInfo = null;
     _status = ViewerStatus.loading;
     _clearError();
     _notify();
@@ -168,6 +173,62 @@ class ViewerController extends ChangeNotifier {
       _autoRotate = !enabled;
       _notify();
       _fail(error);
+      return false;
+    }
+  }
+
+  Future<bool> refreshAnimationInfo() async {
+    if (_disposed ||
+        _textureId == null ||
+        !isModelReady ||
+        _refreshingAnimationInfo) {
+      return false;
+    }
+    _refreshingAnimationInfo = true;
+    final int generation = _loadGeneration;
+    try {
+      final ViewerAnimationInfo snapshot = await _channel.animationInfo();
+      if (_disposed || generation != _loadGeneration || !isModelReady) {
+        return false;
+      }
+      _animationInfo = snapshot;
+      _notify();
+      return true;
+    } on FilamentException catch (error) {
+      if (_disposed || generation != _loadGeneration) return false;
+      _probeMessage = '${error.code}: ${error.message}';
+      _notify();
+      return false;
+    } finally {
+      _refreshingAnimationInfo = false;
+    }
+  }
+
+  Future<bool> playAnimation(int index) {
+    return _animationAction(() => _channel.playAnimation(index));
+  }
+
+  Future<bool> pauseAnimation() =>
+      _animationAction(_channel.pauseAnimation);
+
+  Future<bool> seekAnimation(double time) =>
+      _animationAction(() => _channel.seekAnimation(time));
+
+  Future<bool> setAnimationSpeed(double speed) =>
+      _animationAction(() => _channel.setAnimationSpeed(speed));
+
+  Future<bool> setAnimationLoop(bool enabled) =>
+      _animationAction(() => _channel.setAnimationLoop(enabled));
+
+  Future<bool> _animationAction(Future<void> Function() action) async {
+    if (_disposed || !isModelReady) return false;
+    try {
+      await action();
+      _probeMessage = null;
+      return true;
+    } on FilamentException catch (error) {
+      _probeMessage = '${error.code}: ${error.message}';
+      _notify();
       return false;
     }
   }

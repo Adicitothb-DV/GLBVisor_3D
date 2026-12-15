@@ -403,6 +403,57 @@ internal class ViewerSession(
         result.success(null)
     }
 
+    fun playAnimation(index: Int, result: MethodChannel.Result) {
+        dispatchRendererCommand(result, invalidArguments = true) {
+            it.playAnimation(index)
+        }
+    }
+
+    fun pauseAnimation(result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.pauseAnimation() }
+    }
+
+    fun seekAnimation(timeSeconds: Float, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.seekAnimation(timeSeconds) }
+    }
+
+    fun setAnimationSpeed(speed: Float, result: MethodChannel.Result) {
+        dispatchRendererCommand(result, invalidArguments = true) {
+            it.setAnimationSpeed(speed)
+        }
+    }
+
+    fun setAnimationLoop(enabled: Boolean, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) { it.setAnimationLoop(enabled) }
+    }
+
+    fun animationInfo(result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
+            return
+        }
+        val active = renderer
+        if (active == null) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor no esta creado.", null)
+            return
+        }
+        renderHandler.post {
+            try {
+                val info = active.animationInfo()
+                mainHandler.post { result.success(info) }
+            } catch (error: Throwable) {
+                val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.ENGINE_ERROR,
+                        "No se pudo consultar la animación: $message",
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
     fun setClearColor(argb: Int, result: MethodChannel.Result) {
         if (disposed) {
             result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerro.", null)
@@ -476,6 +527,7 @@ internal class ViewerSession(
 
     private fun dispatchRendererCommand(
         result: MethodChannel.Result,
+        invalidArguments: Boolean = false,
         action: (FilamentRenderer) -> Unit,
     ) {
         if (disposed) {
@@ -493,12 +545,18 @@ internal class ViewerSession(
                 mainHandler.post { result.success(null) }
             } catch (error: Throwable) {
                 val message = "${error.javaClass.name}: ${error.message ?: "sin mensaje"}"
+                val code = if (invalidArguments && error is IllegalArgumentException) {
+                    ViewerErrorCodes.INVALID_ARGS
+                } else {
+                    ViewerErrorCodes.ENGINE_ERROR
+                }
+                val description = if (code == ViewerErrorCodes.INVALID_ARGS) {
+                    "Argumento de animación inválido: $message"
+                } else {
+                    "Error al controlar el visor: $message"
+                }
                 mainHandler.post {
-                    result.error(
-                        ViewerErrorCodes.ENGINE_ERROR,
-                        "Error al controlar el visor: $message",
-                        null,
-                    )
+                    result.error(code, description, null)
                 }
             }
         }

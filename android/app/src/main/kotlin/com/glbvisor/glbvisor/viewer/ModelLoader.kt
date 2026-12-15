@@ -5,6 +5,7 @@ import com.google.android.filament.EntityManager
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
 import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.Animator
 import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
@@ -32,6 +33,12 @@ internal data class ModelStats(
     val materialCount: Int = 0,
 )
 
+internal data class ModelAnimation(
+    val index: Int,
+    val name: String,
+    val durationSeconds: Float,
+)
+
 /**
  * Carga un GLB con gltfio, normaliza su escala y libera el modelo anterior.
  *
@@ -51,6 +58,8 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     private val resourceLoader = ResourceLoader(engine)
 
     private var asset: FilamentAsset? = null
+    private var animator: Animator? = null
+    private var animations: List<ModelAnimation> = emptyList()
     private var sourceBuffer: ByteBuffer? = null
     private var loading = false
     private var stats = ModelStats()
@@ -64,6 +73,12 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
 
     val rootEntity: Int?
         get() = asset?.root
+
+    val modelAnimations: List<ModelAnimation>
+        get() = animations
+
+    val modelAnimator: Animator?
+        get() = animator
 
     /**
      * Crea el asset y arranca la carga asincrona de buffers y texturas.
@@ -128,6 +143,37 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
             ViewerErrorCodes.LOAD_FAILED,
             "El modelo se libero durante la carga.",
         )
+        val currentAnimator: Animator
+        val discoveredAnimations: List<ModelAnimation>
+        try {
+            currentAnimator = current.instance.animator
+            val animationCount = currentAnimator.animationCount
+            val collected = ArrayList<ModelAnimation>(animationCount)
+            for (index in 0 until animationCount) {
+                val duration = currentAnimator.getAnimationDuration(index)
+                if (!duration.isFinite() || duration < 0f) {
+                    throw ModelLoadException(
+                        ViewerErrorCodes.LOAD_FAILED,
+                        "La duración de la animación ${index + 1} no es válida.",
+                    )
+                }
+                val animationName: String? = currentAnimator.getAnimationName(index)
+                collected.add(
+                    ModelAnimation(
+                        index = index,
+                        name = animationName?.takeIf(String::isNotBlank)
+                            ?: "Animación ${index + 1}",
+                        durationSeconds = duration,
+                    ),
+                )
+            }
+            discoveredAnimations = collected
+        } catch (error: Throwable) {
+            destroyCurrent()
+            throw error
+        }
+        animator = currentAnimator
+        animations = discoveredAnimations
         // Primero se sueltan los datos de origen, despues se mide el modelo.
         current.releaseSourceData()
         sourceBuffer = null
@@ -278,6 +324,8 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
 
     /** Libera el modelo actual (entidades, texturas y buffers de GPU). */
     fun destroyCurrent() {
+        animator = null
+        animations = emptyList()
         val current = asset ?: return
         restoreClayMaterials()
         if (loading) {

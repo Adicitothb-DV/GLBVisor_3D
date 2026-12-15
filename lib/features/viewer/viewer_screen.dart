@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +18,7 @@ import 'data/filament_channel.dart';
 import 'data/measurement_unit.dart';
 import 'data/scene_settings.dart';
 import 'data/viewer_error_messages.dart';
+import 'data/viewer_animation.dart';
 import 'data/viewer_source.dart';
 import 'data/view_preset.dart';
 import 'viewer_controller.dart';
@@ -37,8 +39,10 @@ class _ViewerScreenState extends State<ViewerScreen>
     with TickerProviderStateMixin {
   static const Color _magenta = Color(0xFFFF00FF);
   static const Duration _diagnosticsInterval = Duration(milliseconds: 800);
+  static const Duration _animationInfoInterval = Duration(milliseconds: 50);
   static const Duration _controlsFadeDuration = Duration(milliseconds: 200);
   static const Duration _menuAnimationDuration = Duration(milliseconds: 220);
+  static const double _animationPanelHeight = 120;
   static const String _measurementUnitKey = 'glbvisor_measure_unit_v1';
 
   final ViewerController _controller = ViewerController();
@@ -52,6 +56,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _showDiagnostics = false;
   bool _menuExpanded = false;
   bool _refreshingDiagnostics = false;
+  bool _refreshingAnimationInfo = false;
   bool _boundsEnabled = false;
   bool _measurementUnitTouched = false;
   bool _sceneSettingsLoaded = false;
@@ -63,6 +68,9 @@ class _ViewerScreenState extends State<ViewerScreen>
   String? _lastBoundsError;
   String? _activeMenuGroup;
   Timer? _diagnosticsTimer;
+  Timer? _animationInfoTimer;
+  int _lastAnimationLoadGeneration = -1;
+  int _requestedAnimationLoadGeneration = -1;
 
   @override
   void initState() {
@@ -89,6 +97,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     _controller.removeListener(_handleControllerChanged);
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
+    _animationInfoTimer?.cancel();
     _menuAnimation.dispose();
     _actionsAnimation.dispose();
     _controller.dispose();
@@ -114,6 +123,7 @@ class _ViewerScreenState extends State<ViewerScreen>
 
   void _handleControllerChanged() {
     _maybeRecordRecent();
+    _syncAnimationInfo();
     final String? error = _controller.diagnostics?.boundsError;
     if (error == null) {
       _lastBoundsError = null;
@@ -393,6 +403,130 @@ class _ViewerScreenState extends State<ViewerScreen>
     unawaited(_controller.setAutoRotate(enabled));
   }
 
+  void _syncAnimationInfo() {
+    final int generation = _controller.loadGeneration;
+    if (_lastAnimationLoadGeneration != generation) {
+      _lastAnimationLoadGeneration = generation;
+      _requestedAnimationLoadGeneration = -1;
+      _animationInfoTimer?.cancel();
+      _animationInfoTimer = null;
+    }
+    if (!_controller.isModelReady) {
+      _animationInfoTimer?.cancel();
+      _animationInfoTimer = null;
+      return;
+    }
+    if (_requestedAnimationLoadGeneration != generation) {
+      _requestedAnimationLoadGeneration = generation;
+      unawaited(_refreshAnimationInfo());
+    }
+    _syncAnimationPolling();
+  }
+
+  void _syncAnimationPolling() {
+    final bool shouldPoll =
+        mounted &&
+        _controlsVisible &&
+        _controller.isModelReady &&
+        (_controller.animationInfo?.hasAnimations ?? false);
+    if (!shouldPoll) {
+      _animationInfoTimer?.cancel();
+      _animationInfoTimer = null;
+      return;
+    }
+    if (_animationInfoTimer != null) return;
+    _animationInfoTimer = Timer.periodic(_animationInfoInterval, (Timer _) {
+      unawaited(_refreshAnimationInfo());
+    });
+  }
+
+  Future<void> _refreshAnimationInfo() async {
+    if (_refreshingAnimationInfo) return;
+    _refreshingAnimationInfo = true;
+    final int generation = _controller.loadGeneration;
+    try {
+      final bool refreshed = await _controller.refreshAnimationInfo();
+      if (!refreshed &&
+          mounted &&
+          generation == _controller.loadGeneration &&
+          _controller.probeMessage != null) {
+        _animationInfoTimer?.cancel();
+        _animationInfoTimer = null;
+        _showProbeMessage(_controller.probeMessage!);
+      }
+    } finally {
+      _refreshingAnimationInfo = false;
+      _syncAnimationPolling();
+    }
+  }
+
+  Future<void> _toggleAnimationPlayback() async {
+    final ViewerAnimationInfo? info = _controller.animationInfo;
+    if (info == null) return;
+    final int? index = info.selectedIndex;
+    if (info.isPlaying) {
+      final bool paused = await _controller.pauseAnimation();
+      if (!paused && mounted) {
+        _showProbeMessage(
+          _controller.probeMessage ?? 'No se pudo pausar la animación.',
+        );
+      }
+    } else if (index != null) {
+      await _playAnimation(index);
+    }
+  }
+
+  Future<void> _playAnimation(int index) async {
+    final bool played = await _controller.playAnimation(index);
+    if (!played && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo reproducir la animación.',
+      );
+    }
+  }
+
+  Future<void> _restartAnimation() async {
+    final int? index = _controller.animationInfo?.selectedIndex;
+    if (index == null) return;
+    final bool seeked = await _controller.seekAnimation(0);
+    if (!seeked) {
+      if (mounted) {
+        _showProbeMessage(
+          _controller.probeMessage ?? 'No se pudo reiniciar la animación.',
+        );
+      }
+      return;
+    }
+    await _playAnimation(index);
+  }
+
+  Future<void> _seekAnimation(double time) async {
+    final bool seeked = await _controller.seekAnimation(time);
+    if (!seeked && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar el tiempo.',
+      );
+    }
+  }
+
+  Future<void> _setAnimationSpeed(double speed) async {
+    final bool changed = await _controller.setAnimationSpeed(speed);
+    if (!changed && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar la velocidad.',
+      );
+    }
+  }
+
+  Future<void> _setAnimationLoop(bool enabled) async {
+    final bool changed = await _controller.setAnimationLoop(enabled);
+    if (!changed && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar el bucle.',
+      );
+    }
+  }
+
   void _toggleDiagnostics() {
     _closeMenu();
     if (_showDiagnostics) {
@@ -440,6 +574,7 @@ class _ViewerScreenState extends State<ViewerScreen>
         _activeMenuGroup = null;
       }
     });
+    _syncAnimationPolling();
   }
 
   void _toggleMenu() {
@@ -592,6 +727,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     required bool canMeasure,
   }) {
     final ViewerDiagnostics? data = _controller.diagnostics;
+    final ViewerAnimationInfo? animation = _controller.animationInfo;
     final String backgroundMode =
         data?.backgroundMode ?? _controller.backgroundMode;
     return <_ViewerMenuGroup>[
@@ -617,6 +753,31 @@ class _ViewerScreenState extends State<ViewerScreen>
           ),
         ],
       ),
+      if (animation != null && animation.hasAnimations)
+        _ViewerMenuGroup(
+          id: 'animation',
+          label: 'Animación',
+          icon: Icons.play_circle_outline_rounded,
+          actions: <_ViewerMenuAction>[
+            _ViewerMenuAction(
+              id: 'animation-play-pause',
+              label: animation.isPlaying ? 'Pausar' : 'Reproducir',
+              icon: animation.isPlaying
+                  ? Icons.pause_rounded
+                  : Icons.play_arrow_rounded,
+              enabled: canRotate,
+              isActive: animation.isPlaying,
+              onTap: _toggleAnimationPlayback,
+            ),
+            _ViewerMenuAction(
+              id: 'animation-restart',
+              label: 'Reiniciar',
+              icon: Icons.replay_rounded,
+              enabled: canRotate,
+              onTap: _restartAnimation,
+            ),
+          ],
+        ),
       _ViewerMenuGroup(
         id: 'scene',
         label: 'Escena',
@@ -802,6 +963,21 @@ class _ViewerScreenState extends State<ViewerScreen>
                   final AppPalette palette = isDark
                       ? AppColors.dark
                       : AppColors.light;
+                  final ViewerAnimationInfo? animation =
+                      _controller.animationInfo;
+                  final bool showAnimationBar =
+                      _controlsVisible &&
+                      canRotate &&
+                      (animation?.hasAnimations ?? false);
+                  final bool showMeasurementPanel =
+                      _boundsEnabled && canRotate;
+                  final double animationBottomReserve = showAnimationBar
+                      ? _animationPanelHeight + AppSpacing.md
+                      : 0;
+                  final double measurementBottomReserve =
+                      showMeasurementPanel ? AppSpacing.sm * 2 + 48 : 0;
+                  final double menuBottomOffset =
+                      animationBottomReserve + measurementBottomReserve;
                   final List<_ViewerMenuGroup> groups = _menuGroups(
                     canProbe: canProbe,
                     canRotate: canRotate,
@@ -1018,11 +1194,13 @@ class _ViewerScreenState extends State<ViewerScreen>
                                               ],
                                             ),
                                           ),
-                                          if (_boundsEnabled && canRotate)
+                                          if (showMeasurementPanel)
                                             Positioned(
                                               left: AppSpacing.sm,
                                               right: AppSpacing.sm,
-                                              bottom: AppSpacing.sm,
+                                              bottom:
+                                                  animationBottomReserve +
+                                                  AppSpacing.sm,
                                               child: _MeasurementPanel(
                                                 diagnostics:
                                                     _controller.diagnostics,
@@ -1031,13 +1209,33 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                     _cycleMeasurementUnit,
                                               ),
                                             ),
+                                          if (showAnimationBar)
+                                            Positioned(
+                                              left: AppSpacing.sm,
+                                              right: AppSpacing.sm,
+                                              bottom: AppSpacing.sm,
+                                              child: _AnimationBar(
+                                                info: animation!,
+                                                palette: palette,
+                                                onPlayPause:
+                                                    _toggleAnimationPlayback,
+                                                onSelectAnimation:
+                                                    _playAnimation,
+                                                onSeek: _seekAnimation,
+                                                onSpeedChanged:
+                                                    _setAnimationSpeed,
+                                                onLoopChanged:
+                                                    _setAnimationLoop,
+                                              ),
+                                            ),
                                           if (canProbe)
                                             Positioned(
                                               right: AppSpacing.sm,
                                               bottom:
-                                                  _boundsEnabled && canRotate
-                                                      ? AppSpacing.sm * 2 + 48
-                                                      : AppSpacing.sm,
+                                                  animationBottomReserve +
+                                                  (showMeasurementPanel
+                                                      ? measurementBottomReserve
+                                                      : AppSpacing.sm),
                                               child: _ViewCycleButton(
                                                 label: _viewState.label,
                                                 enabled: canRotate,
@@ -1060,7 +1258,12 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                     _closeMenu();
                                                   },
                                               availableHeight:
-                                                  constraints.maxHeight,
+                                                  math.max(
+                                                    0,
+                                                    constraints.maxHeight -
+                                                        menuBottomOffset,
+                                                  ).toDouble(),
+                                              bottomOffset: menuBottomOffset,
                                               palette: palette,
                                             ),
                                           ),
@@ -1229,6 +1432,207 @@ class _CircleControl extends StatelessWidget {
       ),
     );
   }
+}
+
+class _AnimationBar extends StatefulWidget {
+  const _AnimationBar({
+    required this.info,
+    required this.palette,
+    required this.onPlayPause,
+    required this.onSelectAnimation,
+    required this.onSeek,
+    required this.onSpeedChanged,
+    required this.onLoopChanged,
+  });
+
+  final ViewerAnimationInfo info;
+  final AppPalette palette;
+  final VoidCallback onPlayPause;
+  final ValueChanged<int> onSelectAnimation;
+  final ValueChanged<double> onSeek;
+  final ValueChanged<double> onSpeedChanged;
+  final ValueChanged<bool> onLoopChanged;
+
+  @override
+  State<_AnimationBar> createState() => _AnimationBarState();
+}
+
+class _AnimationBarState extends State<_AnimationBar> {
+  double? _seekValue;
+
+  @override
+  void didUpdateWidget(covariant _AnimationBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.info.selectedIndex != widget.info.selectedIndex ||
+        oldWidget.info.selectedAnimation?.duration !=
+            widget.info.selectedAnimation?.duration) {
+      _seekValue = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ViewerAnimationClip? selected = widget.info.selectedAnimation;
+    if (selected == null) return const SizedBox.shrink();
+    final double duration = selected.duration;
+    final double sliderMaximum = duration > 0 ? duration : 1;
+    final double sliderValue = (_seekValue ?? widget.info.currentTime)
+        .clamp(0.0, duration)
+        .toDouble();
+    final String speedLabel = widget.info.speed == 0.5
+        ? '0.5×'
+        : '${widget.info.speed.toInt()}×';
+    final TextStyle timeStyle =
+        (Theme.of(context).textTheme.labelSmall ?? const TextStyle()).copyWith(
+          color: widget.palette.textSecondary,
+          fontFeatures: const <ui.FontFeature>[ui.FontFeature.tabularFigures()],
+        );
+
+    return GlassPanel(
+      blur: false,
+      opacity: ViewerControlContrast.panelOpacity,
+      borderRadius: AppRadius.md,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.sm,
+        vertical: AppSpacing.xs,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              IconButton(
+                tooltip: widget.info.isPlaying
+                    ? 'Pausar animación'
+                    : 'Reproducir animación',
+                onPressed: widget.onPlayPause,
+                icon: Icon(
+                  widget.info.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                ),
+                color: widget.palette.textPrimary,
+                constraints: const BoxConstraints.tightFor(
+                  width: 48,
+                  height: 48,
+                ),
+                padding: EdgeInsets.zero,
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              if (widget.info.animations.length > 1)
+                Expanded(
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value:
+                          widget.info.selectedIndex ??
+                          widget.info.animations.first.index,
+                      isExpanded: true,
+                      items: <DropdownMenuItem<int>>[
+                        for (final ViewerAnimationClip animation
+                            in widget.info.animations)
+                          DropdownMenuItem<int>(
+                            value: animation.index,
+                            child: Text(
+                              animation.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (int? index) {
+                        if (index != null) widget.onSelectAnimation(index);
+                      },
+                    ),
+                  ),
+                )
+              else
+                Expanded(
+                  child: Text(
+                    selected.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              const SizedBox(width: AppSpacing.xs),
+              Text(
+                '${_formatAnimationTime(sliderValue)} / '
+                '${_formatAnimationTime(duration)}',
+                maxLines: 1,
+                style: timeStyle,
+              ),
+            ],
+          ),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Slider(
+                  min: 0,
+                  max: sliderMaximum,
+                  value: sliderValue,
+                  onChanged: duration <= 0
+                      ? null
+                      : (double value) {
+                          setState(() => _seekValue = value);
+                          widget.onSeek(value);
+                        },
+                  onChangeEnd: (_) => setState(() => _seekValue = null),
+                ),
+              ),
+              PopupMenuButton<double>(
+                tooltip: 'Velocidad',
+                onSelected: widget.onSpeedChanged,
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<double>>[
+                  for (final double speed in <double>[0.5, 1, 2])
+                    PopupMenuItem<double>(
+                      value: speed,
+                      child: Text(
+                        speed == 0.5 ? '0.5×' : '${speed.toInt()}×',
+                      ),
+                    ),
+                ],
+                child: SizedBox(
+                  width: 56,
+                  height: 48,
+                  child: Center(
+                    child: Text(
+                      speedLabel,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: widget.info.loop ? 'Desactivar bucle' : 'Activar bucle',
+                onPressed: () => widget.onLoopChanged(!widget.info.loop),
+                icon: Icon(
+                  Icons.repeat_rounded,
+                  color: widget.info.loop
+                      ? widget.palette.accent
+                      : widget.palette.textSecondary,
+                ),
+                constraints: const BoxConstraints.tightFor(
+                  width: 48,
+                  height: 48,
+                ),
+                padding: EdgeInsets.zero,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatAnimationTime(double seconds) {
+  final int wholeSeconds = seconds.floor();
+  final int minutes = wholeSeconds ~/ 60;
+  final int remainingSeconds = wholeSeconds % 60;
+  final int tenths =
+      ((seconds - wholeSeconds) * 10).floor().clamp(0, 9).toInt();
+  return '${minutes.toString().padLeft(2, '0')}:'
+      '${remainingSeconds.toString().padLeft(2, '0')}.$tenths';
 }
 
 class _MeasurementPanel extends StatelessWidget {
@@ -1410,6 +1814,7 @@ class _SpeedDial extends StatelessWidget {
     required this.onSelectGroup,
     required this.onAction,
     required this.availableHeight,
+    required this.bottomOffset,
     required this.palette,
   });
 
@@ -1422,6 +1827,7 @@ class _SpeedDial extends StatelessWidget {
   final ValueChanged<String> onSelectGroup;
   final ValueChanged<_ViewerMenuAction> onAction;
   final double availableHeight;
+  final double bottomOffset;
   final AppPalette palette;
 
   @override
@@ -1437,7 +1843,7 @@ class _SpeedDial extends StatelessWidget {
             _buildActions(groups[index], index),
         Positioned(
           left: AppSpacing.sm,
-          bottom: AppSpacing.lg,
+          bottom: AppSpacing.lg + bottomOffset,
           child: _CircleControl(
             tooltip: expanded ? 'Cerrar herramientas' : 'Herramientas',
             icon: expanded ? Icons.close_rounded : Icons.add_rounded,
@@ -1468,7 +1874,7 @@ class _SpeedDial extends StatelessWidget {
     );
     return Positioned(
       left: AppSpacing.sm,
-      bottom: baseBottom + index * groupSpacing,
+      bottom: bottomOffset + baseBottom + index * groupSpacing,
       child: AnimatedBuilder(
         key: ValueKey<String>(group.id),
         animation: menuAnimation,
@@ -1517,9 +1923,11 @@ class _SpeedDial extends StatelessWidget {
               .clamp(24.0, 56.0)
               .toDouble();
     final double groupCenter = baseBottom + groupIndex * groupSpacing + 24;
-    final double bottom = (groupCenter - gridHeight / 2)
-        .clamp(0, math.max(0, availableHeight - gridHeight))
-        .toDouble();
+    final double bottom =
+        bottomOffset +
+        (groupCenter - gridHeight / 2)
+            .clamp(0, math.max(0, availableHeight - gridHeight))
+            .toDouble();
 
     return Positioned(
       left: AppSpacing.sm + 56,

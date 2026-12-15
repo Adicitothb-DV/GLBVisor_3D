@@ -89,4 +89,25 @@ class ChannelArgsTest {
         assertNull(ChannelArgs.decimal(Double.POSITIVE_INFINITY, -1.0, 1.0))
         assertNull(ChannelArgs.decimal(2.0, -1.0, 1.0))
     }
+
+    @Test
+    fun animationIndexRequiresNonNegativeWholeNumber() {
+        assertEquals(0, ChannelArgs.animationIndex(0L))
+        assertEquals(Int.MAX_VALUE, ChannelArgs.animationIndex(Int.MAX_VALUE.toLong()))
+        assertNull(ChannelArgs.animationIndex(-1))
+        assertNull(ChannelArgs.animationIndex(1.5))
+        assertNull(ChannelArgs.animationIndex("1"))
+        assertNull(ChannelArgs.animationIndex(2147483648L))
+    }
+
+    @Test
+    fun animationSpeedAcceptsOnlySupportedRates() {
+        assertEquals(0.5f, ChannelArgs.animationSpeed(0.5), 0f)
+        assertEquals(1f, ChannelArgs.animationSpeed(1), 0f)
+        assertEquals(2f, ChannelArgs.animationSpeed(2L), 0f)
+        assertNull(ChannelArgs.animationSpeed(0.75))
+        assertNull(ChannelArgs.animationSpeed(Double.NaN))
+        assertNull(ChannelArgs.animationSpeed(1.00000001))
+        assertNull(ChannelArgs.animationSpeed("1"))
+    }
 }

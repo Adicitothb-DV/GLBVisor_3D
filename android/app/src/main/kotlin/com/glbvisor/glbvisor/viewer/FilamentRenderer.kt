@@ -14,6 +14,7 @@ import com.google.android.filament.SwapChain
 import com.google.android.filament.Texture
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
+import com.google.android.filament.gltfio.Animator
 import com.google.android.filament.utils.KTX1Loader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -35,7 +36,7 @@ internal interface LoadListener {
  * el hilo "glbvisor-render".
  *
  * Render bajo demanda: Choreographer solo programa un frame si hay algo nuevo
- * (dirty), si el modelo sigue cargando o si el auto-giro esta activo.
+ * (dirty), si el modelo sigue cargando o si una animacion/auto-giro esta activo.
  */
 internal class FilamentRenderer(
     context: Context,
@@ -133,6 +134,8 @@ internal class FilamentRenderer(
     private var autoRotateWasRunning = false
     private var lastFrameNanos = 0L
     private var autoRotatePausedUntilNanos = 0L
+    private val animationTimeline = AnimationTimeline()
+    private var selectedAnimationIndex = -1
     private var cameraGestureActive = false
     private var activeSurface: Surface? = null
     private var loadListener: LoadListener? = null
@@ -232,6 +235,7 @@ internal class FilamentRenderer(
     fun onSurfaceDestroyed() {
         choreographer.removeFrameCallback(frameCallback)
         frameScheduled = false
+        lastFrameNanos = 0L
         activeSurface = null
         swapChain?.let { engine.destroySwapChain(it) }
         swapChain = null
@@ -276,6 +280,60 @@ internal class FilamentRenderer(
         autoRotateWasRunning = false
         lastFrameNanos = 0L
         requestRender()
+    }
+
+    fun animationInfo(): Map<String, Any?> {
+        val animations = modelLoader.modelAnimations
+        return mapOf(
+            "count" to animations.size,
+            "animations" to animations.map { animation ->
+                mapOf(
+                    "index" to animation.index,
+                    "name" to animation.name,
+                    "duration" to animation.durationSeconds.toDouble(),
+                )
+            },
+            "selectedIndex" to selectedAnimationIndex.takeIf { it >= 0 },
+            "currentTime" to animationTimeline.timeSeconds.toDouble(),
+            "playing" to animationTimeline.isPlaying,
+            "speed" to animationTimeline.speed.toDouble(),
+            "loop" to animationTimeline.loop,
+        )
+    }
+
+    fun playAnimation(index: Int) {
+        val animation = modelLoader.modelAnimations.getOrNull(index)
+            ?: throw IllegalArgumentException("No existe la animación $index.")
+        if (selectedAnimationIndex != index) {
+            selectedAnimationIndex = index
+            animationTimeline.selectDuration(animation.durationSeconds)
+        }
+        lastFrameNanos = 0L
+        animationTimeline.play()
+        applyAnimationPose()
+        requestRender()
+    }
+
+    fun pauseAnimation() {
+        requireAnimationSelected()
+        animationTimeline.pause()
+    }
+
+    fun seekAnimation(timeSeconds: Float) {
+        requireAnimationSelected()
+        animationTimeline.seek(timeSeconds)
+        applyAnimationPose()
+        requestRender()
+    }
+
+    fun setAnimationSpeed(speed: Float) {
+        requireAnimationSelected()
+        animationTimeline.setSpeed(speed)
+    }
+
+    fun setAnimationLoop(enabled: Boolean) {
+        requireAnimationSelected()
+        animationTimeline.setLoop(enabled)
     }
 
     fun setLighting(
@@ -419,6 +477,8 @@ internal class FilamentRenderer(
     fun startLoad(buffer: ByteBuffer, listener: LoadListener) {
         loadListener = listener
         modelLoaded = false
+        animationTimeline.reset()
+        selectedAnimationIndex = -1
         boundsError = null
         if (boundsOverlayLazy.isInitialized()) boundsOverlay.hide()
         lastError = null
@@ -539,6 +599,11 @@ internal class FilamentRenderer(
             frameTimeNanos - lastFrameNanos
         }
         lastFrameNanos = frameTimeNanos
+        val animationFrame = animationTimeline.isPlaying
+        if (animationFrame) {
+            animationTimeline.advance(deltaNanos / 1_000_000_000f)
+            applyAnimationPose()
+        }
         val rotateNow = autoRotate && !cameraGestureActive &&
             !cameraController.isAnimating && frameTimeNanos >= autoRotatePausedUntilNanos
         val rotationDeltaNanos = if (rotateNow && autoRotateWasRunning) deltaNanos else 0L
@@ -558,7 +623,9 @@ internal class FilamentRenderer(
         if (cameraChanged) applyCameraPose()
 
         val sc = swapChain
-        if (sc != null && (dirty || cameraChanged || cameraAnimating || modelLoader.isLoading)) {
+        if (sc != null &&
+            (dirty || cameraChanged || cameraAnimating || modelLoader.isLoading || animationFrame)
+        ) {
             val isGestureFrame = cameraGestureActive || cameraWasAnimating
             dirty = false
             if (draw(sc, frameTimeNanos) && isGestureFrame) {
@@ -566,7 +633,9 @@ internal class FilamentRenderer(
             }
         }
 
-        if (cameraController.isAnimating || modelLoader.isLoading || rotateNow) {
+        if (cameraController.isAnimating || modelLoader.isLoading || rotateNow ||
+            animationTimeline.isPlaying
+        ) {
             scheduleFrame()
         } else if (autoRotate && frameTimeNanos < autoRotatePausedUntilNanos) {
             scheduleFrameDelayed(autoRotatePausedUntilNanos - frameTimeNanos)
@@ -583,6 +652,12 @@ internal class FilamentRenderer(
                 modelLoaded = true
                 lastError = null
                 lastFrameNanos = 0L
+                val firstAnimation = modelLoader.modelAnimations.firstOrNull()
+                selectedAnimationIndex = firstAnimation?.index ?: -1
+                if (firstAnimation != null) {
+                    animationTimeline.selectDuration(firstAnimation.durationSeconds)
+                    applyAnimationPose()
+                }
                 if (boundsRequested) updateBoundsOverlay()
                 applyCameraPose()
                 // El modelo ya esta en la escena: fuerza un frame nuevo.
@@ -733,6 +808,21 @@ internal class FilamentRenderer(
             updateFrontLightDirection()
         }
         requestRender()
+    }
+
+    private fun applyAnimationPose() {
+        val animator: Animator = modelLoader.modelAnimator ?: return
+        if (selectedAnimationIndex < 0) return
+        animator.applyAnimation(selectedAnimationIndex, animationTimeline.timeSeconds)
+        animator.updateBoneMatrices()
+    }
+
+    private fun requireAnimationSelected() {
+        if (selectedAnimationIndex < 0 ||
+            modelLoader.modelAnimations.none { it.index == selectedAnimationIndex }
+        ) {
+            throw IllegalStateException("No hay una animación seleccionada.")
+        }
     }
 
     private fun updateFrontLightDirection() {
@@ -1008,6 +1098,8 @@ internal class FilamentRenderer(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        animationTimeline.reset()
+        selectedAnimationIndex = -1
         choreographer.removeFrameCallback(frameCallback)
         frameScheduled = false
         loadListener = null

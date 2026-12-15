@@ -15,6 +15,7 @@ Future<void> _pumpViewer(
   double textScale = 1,
   List<String>? calls,
   String? failingMethod,
+  bool animatedModel = false,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   tester.view.physicalSize = size;
@@ -34,8 +35,11 @@ Future<void> _pumpViewer(
 
   final TestDefaultBinaryMessenger messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  bool playing = false;
   messenger.setMockMethodCallHandler(_viewerChannel, (MethodCall call) async {
     calls?.add(call.method);
+    if (call.method == 'playAnimation') playing = true;
+    if (call.method == 'pauseAnimation') playing = false;
     if (call.method == failingMethod) {
       throw PlatformException(
         code: 'engine_error',
@@ -83,6 +87,30 @@ Future<void> _pumpViewer(
         'backgroundMode': 'transparent',
       };
     }
+    if (call.method == 'animationInfo') {
+      return <String, Object?>{
+        'count': animatedModel ? 2 : 0,
+        'animations': animatedModel
+            ? <Map<String, Object>>[
+                <String, Object>{
+                  'index': 0,
+                  'name': 'Walk',
+                  'duration': 4.0,
+                },
+                <String, Object>{
+                  'index': 1,
+                  'name': 'Run',
+                  'duration': 2.5,
+                },
+              ]
+            : <Map<String, Object>>[],
+        'selectedIndex': animatedModel ? 0 : null,
+        'currentTime': 0.0,
+        'playing': playing,
+        'speed': 1.0,
+        'loop': false,
+      };
+    }
     return null;
   });
   addTearDown(() => messenger.setMockMethodCallHandler(_viewerChannel, null));
@@ -102,6 +130,89 @@ Future<void> _pumpViewer(
 }
 
 void main() {
+  testWidgets('sin animaciones no muestra controles ni hace polling', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    expect(find.byTooltip('Reproducir animación'), findsNothing);
+    final int initialReads = calls
+        .where((String call) => call == 'animationInfo')
+        .length;
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      calls.where((String call) => call == 'animationInfo').length,
+      initialReads,
+    );
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(find.byTooltip('Animación'), findsNothing);
+  });
+
+  testWidgets('la barra animada aparece y consulta estado solo visible', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls, animatedModel: true);
+
+    expect(find.byTooltip('Reproducir animación'), findsOneWidget);
+    expect(find.byType(Slider), findsOneWidget);
+    expect(find.byType(DropdownButton<int>), findsOneWidget);
+    expect(find.text('Walk'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final int beforePolling = calls
+        .where((String call) => call == 'animationInfo')
+        .length;
+    await tester.pump(const Duration(milliseconds: 300));
+    final int whileVisible = calls
+        .where((String call) => call == 'animationInfo')
+        .length;
+    expect(whileVisible - beforePolling, inInclusiveRange(1, 7));
+
+    await tester.tap(find.byTooltip('Reproducir animación'));
+    await tester.pump();
+    expect(calls, contains('playAnimation'));
+
+    await tester.tap(find.byTooltip('Velocidad'));
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.tap(find.text('2×').last);
+    await tester.pump();
+    expect(calls, contains('setAnimationSpeed'));
+
+    await tester.tap(find.byTooltip('Activar bucle'));
+    await tester.pump();
+    expect(calls, contains('setAnimationLoop'));
+
+    await tester.drag(find.byType(Slider), const Offset(70, 0));
+    await tester.pump();
+    expect(calls, contains('seekAnimation'));
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(find.byTooltip('Animación'), findsOneWidget);
+    await tester.tap(find.byTooltip('Animación'));
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(find.byTooltip('Pausar'), findsOneWidget);
+    expect(find.byTooltip('Reiniciar'), findsOneWidget);
+    await tester.tap(find.byTooltip('Cerrar herramientas'));
+    await tester.pump(const Duration(milliseconds: 240));
+
+    await tester.tapAt(const Offset(206, 460));
+    await tester.pump(const Duration(milliseconds: 250));
+    final int afterHide = calls
+        .where((String call) => call == 'animationInfo')
+        .length;
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      calls.where((String call) => call == 'animationInfo').length,
+      afterHide,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('el menú abre por niveles y se cierra al tocar fuera', (
     WidgetTester tester,
   ) async {

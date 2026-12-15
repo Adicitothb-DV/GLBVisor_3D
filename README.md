@@ -27,6 +27,8 @@ conexión de red para usarla.
 - Renderizado Filament en una textura integrada en Flutter, auto-giro opcional,
   encuadre automático e iluminación basada en imagen con alternativa de
   armónicos esféricos.
+- Reproducción de animaciones glTF con selector, línea de tiempo, velocidad y
+  bucle; los controles aparecen solo cuando el modelo contiene animaciones.
 - Panel de diagnóstico para inspeccionar el render y ejecutar controles
   temporales de diagnóstico (por ejemplo, medición de píxeles, iluminación y
   culling).
@@ -34,9 +36,8 @@ conexión de red para usarla.
   y respeto por las áreas seguras del dispositivo.
 
 **Aún no implementado:** gestos para orbitar/desplazar/zoom, caja envolvente y
-medidas, vistas predefinidas,
-reproducción de animaciones del modelo y ajustes funcionales. La pantalla de
-Ajustes es actualmente un marcador.
+medidas, vistas predefinidas y ajustes funcionales. La pantalla de Ajustes es
+actualmente un marcador.
 
 ## Arquitectura
 
@@ -64,9 +65,11 @@ El plugin local `GlbVisorViewerPlugin` expone el visor por el MethodChannel.
 `ViewerSession` separa las responsabilidades: el hilo principal gestiona la
 superficie de Flutter, `glbvisor-render` es dueño de los objetos de Filament y
 un executor de IO lee y valida los archivos. `Choreographer` solicita frames
-bajo demanda, mientras hay cambios, una carga en curso o auto-giro.
+bajo demanda mientras hay cambios, una carga en curso, reproducción de
+animación o auto-giro; en pausa no se producen frames adicionales.
 
 `ModelLoader` usa gltfio para cargar los modelos de forma asíncrona y
+obtiene de su `Animator` los nombres y duraciones de las animaciones.
 `ViewerFraming` centra y escala automáticamente el modelo para encuadrarlo.
 La escena usa una luz direccional e iluminación IBL; si no se puede cargar el
 entorno KTX, se aplica una alternativa de armónicos esféricos. MSAA se usa
@@ -74,8 +77,10 @@ cuando el dispositivo lo admite; de lo contrario, se configura FXAA.
 
 El canal nativo admite, entre otros, crear y redimensionar el visor, cargar un
 asset o una URI, cambiar el color de fondo, activar el auto-giro, consultar
-diagnósticos y liberar recursos. Los códigos de error compartidos entre Kotlin
-y Dart se definen en `ViewerErrorCodes.kt` y `filament_channel.dart`.
+diagnósticos, consultar y controlar animaciones (`animationInfo`,
+`playAnimation`, `pauseAnimation`, `seekAnimation`, `setAnimationSpeed` y
+`setAnimationLoop`) y liberar recursos. Los códigos de error compartidos entre
+Kotlin y Dart se definen en `ViewerErrorCodes.kt` y `filament_channel.dart`.
 
 ## Tecnologías y requisitos
 
@@ -129,6 +134,15 @@ cd android
 
 Las pruebas Dart están en `test/`; las pruebas JVM de Kotlin están en
 `android/app/src/test/` y se mantienen en el overlay correspondiente.
+
+### Probar un GLB animado
+
+Descarga [Fox.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Fox/glTF-Binary/Fox.glb)
+de los [glTF Sample Assets de Khronos](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox)
+al teléfono y ábrelo desde GLBVisor con el selector de archivos o desde otra
+app. El modelo no se incluye en este repositorio. Revisa
+[la licencia del modelo Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Fox/LICENSE.md)
+y cumple sus condiciones de atribución.
 
 Para generar APKs release separados por arquitectura:
 

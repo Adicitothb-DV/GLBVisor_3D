@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import 'picked_file.dart';
+import 'viewer_animation.dart';
 
 /// Codigos de error que envia el lado nativo. Deben coincidir con
 /// `ViewerErrorCodes.kt`.
@@ -342,6 +343,50 @@ class FilamentChannel {
     return _invoke<void>('setAutoRotate', <String, Object?>{
       'enabled': enabled,
     });
+  }
+
+  Future<ViewerAnimationInfo> animationInfo() async {
+    final Map<Object?, Object?>? raw = await _invoke<Map<Object?, Object?>>(
+      'animationInfo',
+    );
+    if (raw == null) {
+      throw const FilamentException(
+        ViewerErrorCodes.engineError,
+        'El visor no devolvió el estado de animación.',
+      );
+    }
+    try {
+      return ViewerAnimationInfo.fromMap(raw);
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.engineError,
+        'El estado de animación del visor no es válido: ${error.message}',
+      );
+    }
+  }
+
+  Future<void> playAnimation(int index) {
+    return _invoke<void>('playAnimation', <String, Object?>{'index': index});
+  }
+
+  Future<void> pauseAnimation() => _invoke<void>('pauseAnimation');
+
+  Future<void> seekAnimation(double time) {
+    return _invoke<void>('seekAnimation', <String, Object?>{'time': time});
+  }
+
+  Future<void> setAnimationSpeed(double speed) {
+    return _invoke<void>(
+      'setAnimationSpeed',
+      <String, Object?>{'speed': speed},
+    );
+  }
+
+  Future<void> setAnimationLoop(bool enabled) {
+    return _invoke<void>(
+      'setAnimationLoop',
+      <String, Object?>{'enabled': enabled},
+    );
   }
 
   Future<void> setClearColor(int argb) {

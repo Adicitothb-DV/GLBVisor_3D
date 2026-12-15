@@ -33,6 +33,24 @@ internal object ChannelArgs {
         return asLong.toInt()
     }
 
+    fun animationIndex(value: Any?): Int? {
+        val number = value as? Number ?: return null
+        if (!isWholeNumber(number)) return null
+        val asLong = number.toLong()
+        if (asLong < 0L || asLong > Int.MAX_VALUE.toLong()) return null
+        return asLong.toInt()
+    }
+
+    fun animationSpeed(value: Any?): Float? {
+        val number = value as? Number ?: return null
+        return when (number.toDouble()) {
+            0.5 -> 0.5f
+            1.0 -> 1f
+            2.0 -> 2f
+            else -> null
+        }
+    }
+
     fun flag(value: Any?): Boolean? = value as? Boolean
 
     /** Finite numeric argument inside an inclusive range. */
