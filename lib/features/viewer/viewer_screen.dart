@@ -1407,18 +1407,6 @@ class _ViewerScreenState extends State<ViewerScreen>
                       showMeasurementPanel ? AppSpacing.sm * 2 + 48 : 0;
                   final double menuBottomOffset =
                       animationBottomReserve + measurementBottomReserve;
-                  final double groupTop = math.min(
-                    AppSpacing.sm,
-                    math.max(0.0, constraints.maxHeight - 56),
-                  ).toDouble();
-                  final double groupBottom = math.min(
-                    menuBottomOffset + AppSpacing.lg + 56,
-                    math.max(0.0, constraints.maxHeight - groupTop - 56),
-                  ).toDouble();
-                  final double menuControlBottomOffset = math.min(
-                    AppSpacing.lg + menuBottomOffset,
-                    math.max(0.0, groupBottom - AppSpacing.sm - 48),
-                  ).toDouble();
                   final List<_ViewerMenuGroup> groups = _menuGroups(
                     canProbe: canProbe,
                     canRotate: canRotate,
@@ -1523,6 +1511,32 @@ class _ViewerScreenState extends State<ViewerScreen>
                                             ),
                                           )
                                           .toDouble();
+                                      final double groupTop = math.min(
+                                        AppSpacing.sm,
+                                        math.max(
+                                          0.0,
+                                          constraints.maxHeight - 56,
+                                        ),
+                                      ).toDouble();
+                                      final double groupBottom = math.min(
+                                        menuBottomOffset + AppSpacing.lg + 56,
+                                        math.max(
+                                          0.0,
+                                          constraints.maxHeight -
+                                              groupTop -
+                                              56,
+                                        ),
+                                      ).toDouble();
+                                      final double menuControlBottomOffset =
+                                          math.min(
+                                            AppSpacing.lg + menuBottomOffset,
+                                            math.max(
+                                              0.0,
+                                              groupBottom -
+                                                  AppSpacing.sm -
+                                                  48,
+                                            ),
+                                          ).toDouble();
                                       return Stack(
                                         children: <Widget>[
                                           if (_menuExpanded)
