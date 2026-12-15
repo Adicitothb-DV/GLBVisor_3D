@@ -76,7 +76,7 @@ abstract final class AppTheme {
         style: FilledButton.styleFrom(
           backgroundColor: p.accent,
           foregroundColor: p.onAccent,
-          disabledBackgroundColor: p.border,
+          disabledBackgroundColor: p.background,
           disabledForegroundColor: p.textSecondary,
           elevation: 0,
           minimumSize: const Size(0, 48),
@@ -100,7 +100,8 @@ abstract final class AppTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: p.accent,
+          foregroundColor: p.accentText,
+          disabledForegroundColor: p.textSecondary,
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
           shape: const RoundedRectangleBorder(borderRadius: AppRadius.smAll),
@@ -137,6 +138,9 @@ abstract final class AppTheme {
   }
 
   static ColorScheme _scheme(AppPalette p, Brightness brightness) {
+    final Color onStatusColor = brightness == Brightness.light
+        ? Colors.white
+        : p.onAccent;
     return ColorScheme(
       brightness: brightness,
       primary: p.accent,
@@ -148,11 +152,11 @@ abstract final class AppTheme {
       secondaryContainer: p.border.withValues(alpha: 0.6),
       onSecondaryContainer: p.textPrimary,
       tertiary: p.success,
-      onTertiary: p.onAccent,
+      onTertiary: onStatusColor,
       tertiaryContainer: p.success.withValues(alpha: 0.14),
       onTertiaryContainer: p.textPrimary,
       error: p.error,
-      onError: p.onAccent,
+      onError: onStatusColor,
       errorContainer: p.error.withValues(alpha: 0.14),
       onErrorContainer: p.textPrimary,
       surface: p.surface,

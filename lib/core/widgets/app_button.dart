@@ -70,8 +70,18 @@ class AppButton extends StatelessWidget {
         ? FilledButton(
             onPressed: onPressed,
             style: style.copyWith(
-              backgroundColor: WidgetStatePropertyAll<Color>(palette.accent),
-              foregroundColor: WidgetStatePropertyAll<Color>(palette.onAccent),
+              backgroundColor: WidgetStateProperty.resolveWith<Color>(
+                (Set<WidgetState> states) =>
+                    states.contains(WidgetState.disabled)
+                    ? palette.background
+                    : palette.accent,
+              ),
+              foregroundColor: WidgetStateProperty.resolveWith<Color>(
+                (Set<WidgetState> states) =>
+                    states.contains(WidgetState.disabled)
+                    ? palette.textSecondary
+                    : palette.onAccent,
+              ),
             ),
             child: content,
           )
@@ -79,8 +89,11 @@ class AppButton extends StatelessWidget {
             onPressed: onPressed,
             style: style.copyWith(
               backgroundColor: WidgetStatePropertyAll<Color>(palette.surface),
-              foregroundColor: WidgetStatePropertyAll<Color>(
-                palette.textPrimary,
+              foregroundColor: WidgetStateProperty.resolveWith<Color>(
+                (Set<WidgetState> states) =>
+                    states.contains(WidgetState.disabled)
+                    ? palette.textSecondary
+                    : palette.textPrimary,
               ),
               side: WidgetStatePropertyAll<BorderSide>(
                 BorderSide(color: palette.border),

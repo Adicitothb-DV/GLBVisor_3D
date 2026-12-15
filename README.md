@@ -34,10 +34,12 @@ conexión de red para usarla.
   culling).
 - Temas claro y oscuro, diseño Material 3, fuente Inter, animaciones de inicio
   y respeto por las áreas seguras del dispositivo.
+- Iconos Phosphor con pesos seleccionables a través del catálogo semántico
+  `AppIcons`; el estilo actual es Regular.
 
-**Aún no implementado:** gestos para orbitar/desplazar/zoom, caja envolvente y
-medidas, vistas predefinidas y ajustes funcionales. La pantalla de Ajustes es
-actualmente un marcador.
+**Aún no implementado:** gestos para orbitar/desplazar/zoom y Ajustes
+funcionales. El visor ya incluye caja envolvente, dimensiones, unidades y
+vistas predefinidas. La pantalla de Ajustes es actualmente un marcador.
 
 ## Arquitectura
 
@@ -55,6 +57,9 @@ registrada con `TextureRegistry`; no se usa un `PlatformView`.
 - `tool/make_bad_glb.py`: genera modelos GLB dañados en `build/bad_glb/` para
   probar los mensajes de error.
 - `assets/`: fuentes Inter, modelo GLB de ejemplo y entorno IBL.
+- `lib/core/icons/app_icons.dart`: catálogo semántico único de iconos; las
+  pantallas no dependen directamente del paquete de iconos.
+- `docs/ICONOGRAFIA.md`: tabla de significados, glifos y criterios de uso.
 - `test/`: pruebas Flutter/Dart.
 - `docs/GLBVisor_CONTEXTO.md`: contexto técnico e historial de desarrollo.
 - `.github/workflows/`: workflows para preparar Android y compilar APKs.
@@ -169,3 +174,10 @@ flutter build apk --release --split-per-abi
   [la licencia del asset](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/SCEA.txt).
 - **`assets/ibl/studio_ibl.ktx`:** entorno derivado del `default_env` de
   Filament, distribuido bajo Apache License 2.0 y generado con `cmgen`.
+- **`phosphoricons_flutter` 1.1.1:** paquete comunitario bajo MIT, basado en
+  Phosphor Icons v2.1; las fuentes oficiales de Phosphor también son MIT.
+  `phosphor_flutter` oficial 2.1.0 conserva `PhosphorIconData extends IconData`,
+  incompatible con la API `final` de `IconData` en Dart 3.x. El paquete elegido
+  usa alias `IconData`, declara `@staticIconProvider` en sus seis estilos y
+  mantiene activos los icon tree-shaker de Flutter: el catálogo solo referencia
+  los glifos usados en la app (no el catálogo completo de 1500+ iconos).

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/format/file_size.dart';
+import '../../../core/icons/app_icons.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../data/measurement_unit.dart';
@@ -75,8 +76,13 @@ class ModelInfoSheet extends StatelessWidget {
                     if (model != null)
                       IconButton(
                         tooltip: 'Copiar',
+                        constraints: const BoxConstraints.tightFor(
+                          width: 48,
+                          height: 48,
+                        ),
+                        padding: EdgeInsets.zero,
                         onPressed: () => _copy(context, model),
-                        icon: const Icon(Icons.copy_rounded),
+                        icon: AppIcons.icon(AppIconMeaning.copy),
                       ),
                   ],
                 ),
@@ -243,7 +249,7 @@ class _ErrorMessage extends StatelessWidget {
           const SizedBox(height: AppSpacing.md),
           TextButton.icon(
             onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded),
+            icon: AppIcons.icon(AppIconMeaning.reload),
             label: const Text('Reintentar'),
           ),
         ],

@@ -232,7 +232,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 420));
     expect(find.byTooltip('Reiniciar cámara'), findsNothing);
     expect(find.byTooltip('Fondo magenta'), findsOneWidget);
-    expect(find.byTooltip('Sin IBL'), findsOneWidget);
+    expect(find.byTooltip('Desactivar IBL'), findsOneWidget);
     expect(
       tester.getCenter(find.byTooltip('Fondo magenta')).dx,
       greaterThan(tester.getCenter(find.byTooltip('Desarrollador')).dx),
@@ -483,6 +483,17 @@ void main() {
 
     await tester.tap(find.byTooltip('Herramientas'));
     await tester.pump(const Duration(milliseconds: 240));
+    for (int attempt = 0;
+        attempt < 4 &&
+            find.byTooltip('Desarrollador').evaluate().isEmpty;
+        attempt++) {
+      await tester.drag(
+        find.byKey(const ValueKey<String>('viewer-menu-groups')),
+        Offset(0, attempt < 2 ? 180 : -180),
+      );
+      await tester.pump();
+    }
+    await tester.ensureVisible(find.byTooltip('Desarrollador'));
     await tester.tap(find.byTooltip('Desarrollador'));
     await tester.pump(const Duration(milliseconds: 420));
     await tester.tap(find.byTooltip('Medir píxeles'));
@@ -501,10 +512,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 240));
     await tester.tap(find.byTooltip('Medir'));
     await tester.pump(const Duration(milliseconds: 420));
-    await tester.tap(find.byTooltip('Caja'));
+    final Icon initialBoundsIcon = tester.widget<Icon>(
+      find
+          .descendant(
+            of: find.byTooltip('Mostrar caja'),
+            matching: find.byType(Icon),
+          )
+          .first,
+    );
+    final IconData? initialBoundsData = initialBoundsIcon.icon;
+    expect(initialBoundsData, isNotNull);
+    await tester.tap(find.byTooltip('Mostrar caja'));
     await tester.pump(const Duration(milliseconds: 350));
 
     expect(find.textContaining('1.65'), findsOneWidget);
+    expect(find.byTooltip('Ocultar caja'), findsOneWidget);
+    final Icon visibleBoundsIcon = tester.widget<Icon>(
+      find
+          .descendant(
+            of: find.byTooltip('Ocultar caja'),
+            matching: find.byType(Icon),
+          )
+          .first,
+    );
+    expect(
+      visibleBoundsIcon.icon?.codePoint,
+      isNot(initialBoundsData?.codePoint),
+    );
     expect(find.byType(ActionChip), findsOneWidget);
 
     await tester.tap(find.byType(ActionChip));

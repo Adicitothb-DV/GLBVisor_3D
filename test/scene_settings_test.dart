@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glbvisor/core/theme/app_colors.dart';
+import 'package:glbvisor/core/theme/app_theme.dart';
 import 'package:glbvisor/features/viewer/data/scene_settings.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -70,6 +71,7 @@ void main() {
           for (final (Color text, double minimum) in <(Color, double)>[
             (palette.textPrimary, 4.5),
             (palette.textSecondary, 4.5),
+            (palette.accentText, 4.5),
             (palette.accent, 3),
           ]) {
             expect(
@@ -83,6 +85,61 @@ void main() {
             );
           }
         }
+        for (final Color text in <Color>[palette.error, palette.success]) {
+          expect(
+            ViewerControlContrast.ratio(
+              canvas: palette.surface,
+              surface: palette.surface,
+              text: text,
+            ),
+            greaterThanOrEqualTo(4.5),
+          );
+        }
+        expect(
+          ViewerControlContrast.ratio(
+            canvas: palette.accent,
+            surface: palette.accent,
+            text: palette.onAccent,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          ViewerControlContrast.ratio(
+            canvas: palette.background,
+            surface: palette.background,
+            text: palette.textSecondary,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          ViewerControlContrast.ratio(
+            canvas: palette.surfaceElevated,
+            surface: palette.surfaceElevated,
+            text: palette.border,
+          ),
+          greaterThanOrEqualTo(3),
+        );
+      }
+      for (final ThemeData theme in <ThemeData>[
+        AppTheme.light(),
+        AppTheme.dark(),
+      ]) {
+        expect(
+          ViewerControlContrast.ratio(
+            canvas: theme.colorScheme.error,
+            surface: theme.colorScheme.error,
+            text: theme.colorScheme.onError,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          ViewerControlContrast.ratio(
+            canvas: theme.colorScheme.tertiary,
+            surface: theme.colorScheme.tertiary,
+            text: theme.colorScheme.onTertiary,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
       }
     },
   );

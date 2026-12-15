@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart' show TickerCanceled;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/icons/app_icons.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_motion.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/glass_panel.dart';
 import '../data/measurement_unit.dart';
@@ -27,31 +30,34 @@ class PieceResetChip extends StatelessWidget {
     if (!snapshot.isModified) return const SizedBox.shrink();
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color accent = (isDark ? AppColors.dark : AppColors.light).accent;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onPressed,
-      child: GlassPanel(
-        blur: false,
-        opacity: 0.96,
-        borderRadius: AppRadius.pill,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.sm,
-          vertical: AppSpacing.sm,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.restart_alt_rounded, size: 16, color: accent),
-            const SizedBox(width: 3),
-            Flexible(
-              child: Text(
-                'Vista modificada · Restablecer',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onPressed,
+        child: GlassPanel(
+          blur: false,
+          opacity: 0.96,
+          borderRadius: AppRadius.pill,
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm,
+            vertical: AppSpacing.sm,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AppIcons.icon(AppIconMeaning.reset, size: 20, color: accent),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  'Vista modificada · Restablecer',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -84,7 +90,8 @@ class PieceInfoCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool isDark = theme.brightness == Brightness.dark;
-    final Color accent = (isDark ? AppColors.dark : AppColors.light).accent;
+    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final Color accentText = palette.accentText;
     final String dimensions = <double?>[
       piece.widthMeters,
       piece.heightMeters,
@@ -115,9 +122,13 @@ class PieceInfoCard extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Cerrar selección',
-                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 48,
+                    height: 48,
+                  ),
+                  padding: EdgeInsets.zero,
                   onPressed: onClose,
-                  icon: const Icon(Icons.close_rounded),
+                  icon: AppIcons.icon(AppIconMeaning.close),
                 ),
               ],
             ),
@@ -134,9 +145,9 @@ class PieceInfoCard extends StatelessWidget {
                   child: _PieceActionButton(
                     label: piece.visible ? 'Ocultar' : 'Mostrar',
                     icon: piece.visible
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                    accent: accent,
+                        ? AppIcons.data(AppIconMeaning.hidden)
+                        : AppIcons.data(AppIconMeaning.visible),
+                    accent: accentText,
                     onPressed: onToggleVisibility,
                   ),
                 ),
@@ -144,9 +155,9 @@ class PieceInfoCard extends StatelessWidget {
                   child: _PieceActionButton(
                     label: isolationActive ? 'Quitar aislamiento' : 'Aislar',
                     icon: isolationActive
-                        ? Icons.layers_clear_outlined
-                        : Icons.filter_center_focus_outlined,
-                    accent: accent,
+                        ? AppIcons.data(AppIconMeaning.clearIsolation)
+                        : AppIcons.data(AppIconMeaning.isolate),
+                    accent: accentText,
                     onPressed: onToggleIsolation,
                   ),
                 ),
@@ -154,9 +165,9 @@ class PieceInfoCard extends StatelessWidget {
                   child: _PieceActionButton(
                     label: cameraFocused ? 'Alejar' : 'Acercar',
                     icon: cameraFocused
-                        ? Icons.zoom_out_map_rounded
-                        : Icons.zoom_in_map_rounded,
-                    accent: accent,
+                        ? AppIcons.data(AppIconMeaning.zoomOut)
+                        : AppIcons.data(AppIconMeaning.zoomIn),
+                    accent: accentText,
                     onPressed: onToggleFocus,
                   ),
                 ),
@@ -190,8 +201,8 @@ class _PieceActionButtonState extends State<_PieceActionButton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _press = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 110),
-    reverseDuration: const Duration(milliseconds: 150),
+    duration: AppDurations.fast,
+    reverseDuration: AppDurations.fast,
   );
 
   @override
@@ -217,19 +228,20 @@ class _PieceActionButtonState extends State<_PieceActionButton>
   @override
   Widget build(BuildContext context) => ScaleTransition(
     scale: Tween<double>(begin: 1, end: 0.94).animate(
-      CurvedAnimation(parent: _press, curve: Curves.easeOutCubic),
+      CurvedAnimation(parent: _press, curve: AppCurves.easeOutCubic),
     ),
     child: TextButton(
       onPressed: _activate,
       style: TextButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
         foregroundColor: widget.accent,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        minimumSize: const Size(48, 48),
+        tapTargetSize: MaterialTapTargetSize.padded,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(widget.icon, size: 19),
+          Icon(widget.icon, size: 20),
           const SizedBox(height: 2),
           Text(
             widget.label,
@@ -371,8 +383,13 @@ class _PiecesPanelState extends State<PiecesPanel> {
                   ),
                   IconButton(
                     tooltip: 'Cerrar panel de piezas',
+                    constraints: const BoxConstraints.tightFor(
+                      width: 48,
+                      height: 48,
+                    ),
+                    padding: EdgeInsets.zero,
                     onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded),
+                    icon: AppIcons.icon(AppIconMeaning.close),
                   ),
                 ],
               ),
@@ -391,7 +408,7 @@ class _PiecesPanelState extends State<PiecesPanel> {
                       setState(() => _query = value.trim().toLowerCase()),
                   decoration: InputDecoration(
                     isDense: true,
-                    prefixIcon: const Icon(Icons.search_rounded),
+                    prefixIcon: AppIcons.icon(AppIconMeaning.search),
                     hintText: 'Buscar pieza',
                     suffixIcon: _query.isEmpty
                         ? null
@@ -401,7 +418,7 @@ class _PiecesPanelState extends State<PiecesPanel> {
                               _searchController.clear();
                               setState(() => _query = '');
                             },
-                            icon: const Icon(Icons.close_rounded),
+                            icon: AppIcons.icon(AppIconMeaning.close),
                           ),
                   ),
                 ),
@@ -450,11 +467,14 @@ class _PiecesPanelState extends State<PiecesPanel> {
                           palette: palette,
                           onSelect: () =>
                               widget.onSelectPiece(row.piece.id),
-                          onToggleExpanded: () => setState(() {
-                            if (!_collapsed.add(row.piece.id)) {
-                              _collapsed.remove(row.piece.id);
-                            }
-                          }),
+                          onToggleExpanded: () {
+                            unawaited(HapticFeedback.selectionClick());
+                            setState(() {
+                              if (!_collapsed.add(row.piece.id)) {
+                                _collapsed.remove(row.piece.id);
+                              }
+                            });
+                          },
                           onToggleVisibility: () =>
                               widget.onToggleVisibility(row.piece.id),
                           onIsolate: () =>
@@ -590,21 +610,20 @@ class _PieceRow extends StatelessWidget {
             child: Row(
               children: <Widget>[
                 SizedBox(
-                  width: 40,
+                  width: 48,
                   child: row.hasChildren
                       ? IconButton(
                           constraints: const BoxConstraints.tightFor(
-                            width: 40,
-                            height: 40,
+                            width: 48,
+                            height: 48,
                           ),
                           padding: EdgeInsets.zero,
-                          visualDensity: VisualDensity.compact,
                           tooltip: row.expanded ? 'Contraer' : 'Expandir',
                           onPressed: onToggleExpanded,
-                          icon: Icon(
+                          icon: AppIcons.icon(
                             row.expanded
-                                ? Icons.expand_more_rounded
-                                : Icons.chevron_right_rounded,
+                                ? AppIconMeaning.expand
+                                : AppIconMeaning.collapse,
                           ),
                         )
                       : null,
@@ -618,19 +637,21 @@ class _PieceRow extends StatelessWidget {
                   ),
                 ),
                 IconButton(
-                  visualDensity: VisualDensity.compact,
                   tooltip: piece.visible ? 'Ocultar pieza' : 'Mostrar pieza',
                   onPressed: onToggleVisibility,
-                  icon: Icon(
+                  icon: AppIcons.icon(
                     piece.visible
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    color: piece.visible ? palette.textSecondary : palette.accent,
+                        ? AppIconMeaning.visible
+                        : AppIconMeaning.hidden,
+                    color: piece.visible
+                        ? palette.textSecondary
+                        : palette.accent,
                   ),
                 ),
                 PopupMenuButton<String>(
                   tooltip: 'Acciones para ${piece.name}',
                   onSelected: (String value) {
+                    unawaited(HapticFeedback.selectionClick());
                     switch (value) {
                       case 'isolate':
                         onIsolate();

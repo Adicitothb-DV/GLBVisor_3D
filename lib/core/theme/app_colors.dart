@@ -11,6 +11,7 @@ class AppPalette {
     required this.textSecondary,
     required this.border,
     required this.accent,
+    required this.accentText,
     required this.onAccent,
     required this.error,
     required this.success,
@@ -24,6 +25,7 @@ class AppPalette {
   final Color textSecondary;
   final Color border;
   final Color accent;
+  final Color accentText;
   final Color onAccent;
   final Color error;
   final Color success;
@@ -39,11 +41,12 @@ abstract final class AppColors {
     surfaceElevated: Color(0xFFFFFFFF),
     textPrimary: Color(0xFF1D1D1F),
     textSecondary: Color(0xFF6E6E73),
-    border: Color(0xFFE5E5EA),
+    border: Color(0xFF85858B),
     accent: Color(0xFFE95420),
-    onAccent: Color(0xFFFFFFFF),
+    accentText: Color(0xFFB9431A),
+    onAccent: Color(0xFF1D1D1F),
     error: Color(0xFFBF4A42),
-    success: Color(0xFF3F7D5A),
+    success: Color(0xFF397350),
     canvasGradient: <Color>[
       Color(0xFFF8F8FB),
       Color(0xFFEDEDF3),
@@ -56,12 +59,13 @@ abstract final class AppColors {
     surface: Color(0xFF2C2C2E),
     surfaceElevated: Color(0xFF3A3A3C),
     textPrimary: Color(0xFFF5F5F7),
-    textSecondary: Color(0xFF98989D),
-    border: Color(0xFF3A3A3C),
+    textSecondary: Color(0xFFA6A6AB),
+    border: Color(0xFF88888E),
     accent: Color(0xFFFF7A45),
+    accentText: Color(0xFFFF9B73),
     onAccent: Color(0xFF1C1C1E),
-    error: Color(0xFFE0837A),
-    success: Color(0xFF74BE97),
+    error: Color(0xFFED928A),
+    success: Color(0xFF78C99C),
     canvasGradient: <Color>[
       Color(0xFF232326),
       Color(0xFF1F1F22),

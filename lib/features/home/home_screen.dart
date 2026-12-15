@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_navigator.dart';
 import '../../app/routes.dart';
 import '../../core/format/file_size.dart';
 import '../../core/format/relative_date.dart';
+import '../../core/icons/app_icons.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_motion.dart';
 import '../../core/theme/app_spacing.dart';
@@ -33,7 +35,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen>
     with SingleTickerProviderStateMixin {
-  static const Duration _entranceDuration = Duration(milliseconds: 700);
+  static const Duration _entranceDuration = AppDurations.slow;
 
   late final AnimationController _entrance = AnimationController(
     vsync: this,
@@ -60,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _openSettings() {
+    unawaited(HapticFeedback.selectionClick());
     showSettingsSheet(context);
   }
 
@@ -110,9 +113,9 @@ class _HomeScreenState extends State<HomeScreen>
                   child: IconButton(
                     tooltip: 'Ajustes',
                     onPressed: _openSettings,
-                    icon: Icon(
-                      Icons.tune_rounded,
-                      size: 22,
+                    icon: AppIcons.icon(
+                      AppIconMeaning.settings,
+                      size: 20,
                       color: palette.textSecondary,
                     ),
                   ),
@@ -131,7 +134,7 @@ class _HomeScreenState extends State<HomeScreen>
                               children: <InlineSpan>[
                                 TextSpan(
                                   text: 'GLB',
-                                  style: TextStyle(color: palette.accent),
+                                  style: TextStyle(color: palette.accentText),
                                 ),
                                 const TextSpan(text: 'Visor'),
                               ],
@@ -193,7 +196,7 @@ class _HomeScreenState extends State<HomeScreen>
                                 ),
                                 child: AppButton(
                                   label: 'Abrir archivo',
-                                  icon: Icons.folder_open_rounded,
+                                  icon: AppIcons.data(AppIconMeaning.openFile),
                                   expand: true,
                                   onPressed: _openFile,
                                 ),
@@ -205,7 +208,7 @@ class _HomeScreenState extends State<HomeScreen>
                                 ),
                                 child: AppButton(
                                   label: 'Ver modelo de ejemplo',
-                                  icon: Icons.view_in_ar_rounded,
+                                  icon: AppIcons.data(AppIconMeaning.model),
                                   variant: AppButtonVariant.secondary,
                                   expand: true,
                                   onPressed: _openExample,
@@ -321,9 +324,9 @@ class _RecentSection extends StatelessWidget {
                         color: palette.accent.withValues(alpha: 0.10),
                         shape: BoxShape.circle,
                       ),
-                      child: Icon(
-                        Icons.inventory_2_outlined,
-                        size: 26,
+                      child: AppIcons.icon(
+                        AppIconMeaning.emptyRecents,
+                        size: 24,
                         color: palette.accent,
                       ),
                     ),
@@ -382,7 +385,7 @@ class _RecentSection extends StatelessWidget {
                 const SizedBox(height: AppSpacing.lg),
                 AppButton(
                   label: 'Borrar todo',
-                  icon: Icons.delete_outline_rounded,
+                  icon: AppIcons.data(AppIconMeaning.delete),
                   expand: true,
                   onPressed: () => Navigator.of(ctx).pop(true),
                 ),
@@ -422,9 +425,7 @@ class _RecentCard extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: Opacity(
-        opacity: available ? 1 : 0.45,
-        child: Dismissible(
+      child: Dismissible(
           key: ValueKey<String>(file.uri),
           direction: DismissDirection.endToStart,
           background: Container(
@@ -434,7 +435,10 @@ class _RecentCard extends StatelessWidget {
               color: palette.error.withValues(alpha: 0.12),
               borderRadius: AppRadius.mdAll,
             ),
-            child: Icon(Icons.delete_outline_rounded, color: palette.error),
+            child: AppIcons.icon(
+              AppIconMeaning.delete,
+              color: palette.error,
+            ),
           ),
           onDismissed: (_) async {
             await _controller.remove(file, releasePermission: false);
@@ -499,8 +503,8 @@ class _RecentCard extends StatelessWidget {
                       child: ClipRRect(
                         borderRadius: AppRadius.smAll,
                         child: file.thumbnailPath == null
-                            ? Icon(
-                                Icons.view_in_ar_rounded,
+                            ? AppIcons.icon(
+                                AppIconMeaning.model,
                                 color: palette.accent,
                               )
                             : Image.file(
@@ -514,8 +518,8 @@ class _RecentCard extends StatelessWidget {
                                       BuildContext context,
                                       Object error,
                                       StackTrace? stackTrace,
-                                    ) => Icon(
-                                      Icons.view_in_ar_rounded,
+                                    ) => AppIcons.icon(
+                                      AppIconMeaning.model,
                                       color: palette.accent,
                                     ),
                               ),
@@ -558,8 +562,10 @@ class _RecentCard extends StatelessWidget {
                       ),
                     ),
                     PopupMenuButton<String>(
-                      icon: const Icon(Icons.more_vert_rounded),
+                      tooltip: 'Acciones para ${file.name}',
+                      icon: AppIcons.icon(AppIconMeaning.moreOptions),
                       onSelected: (String value) {
+                        unawaited(HapticFeedback.selectionClick());
                         if (value == 'remove') {
                           unawaited(_controller.remove(file));
                         }
@@ -577,7 +583,6 @@ class _RecentCard extends StatelessWidget {
               ),
             ),
           ),
-        ),
       ),
     );
   }

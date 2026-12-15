@@ -12,6 +12,8 @@ import '../../app/app_navigator.dart';
 import '../../features/home/data/recent_file.dart';
 import '../../features/home/data/recents_controller.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/icons/app_icons.dart';
+import '../../core/theme/app_motion.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_button.dart';
@@ -91,6 +93,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   int _requestedAnimationLoadGeneration = -1;
   int _requestedPieceLoadGeneration = -1;
   String? _lastPieceError;
+  String? _lastSelectedPieceId;
 
   @override
   void initState() {
@@ -103,8 +106,8 @@ class _ViewerScreenState extends State<ViewerScreen>
     );
     _actionsAnimation = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 400),
-      reverseDuration: const Duration(milliseconds: 320),
+      duration: AppDurations.medium,
+      reverseDuration: AppDurations.fast,
     );
     _sceneSettingsReady = _restoreSceneSettings();
     registerActiveViewer(_replaceSource);
@@ -254,6 +257,11 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   void _handleControllerChanged() {
+    final String? selectedPieceId = _controller.selectedPiece?.id;
+    if (mounted && selectedPieceId != _lastSelectedPieceId) {
+      _lastSelectedPieceId = selectedPieceId;
+      setState(() {});
+    }
     _maybeRecordRecent();
     _maybeGenerateThumbnail();
     _syncAnimationInfo();
@@ -333,6 +341,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   void _cycleMeasurementUnit() {
+    unawaited(_selectionHapticFeedback());
     final MeasurementUnit next = _measurementUnit.next;
     setState(() {
       _measurementUnitTouched = true;
@@ -380,8 +389,10 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
   }
 
-  Future<void> _advanceView() =>
-      _selectViewPreset(_viewState.advance().lastPreset);
+  Future<void> _advanceView() {
+    unawaited(_selectionHapticFeedback());
+    return _selectViewPreset(_viewState.advance().lastPreset);
+  }
 
   Future<void> _toggleBounds() async {
     final bool next = !_boundsEnabled;
@@ -499,6 +510,8 @@ class _ViewerScreenState extends State<ViewerScreen>
         useSafeArea: true,
         builder: (BuildContext context) => _LightingSheet(
           settings: _sceneSettings,
+          onSelectionFeedback: () =>
+              unawaited(_selectionHapticFeedback()),
           onChanged: (
             ViewerSceneSettings settings, {
             required bool persist,
@@ -518,6 +531,8 @@ class _ViewerScreenState extends State<ViewerScreen>
         useSafeArea: true,
         builder: (BuildContext context) => _BackgroundSheet(
           selected: _sceneSettings.background,
+          onSelectionFeedback: () =>
+              unawaited(_selectionHapticFeedback()),
           onSelected: (ViewerBackgroundChoice choice) {
             _updateSceneSettings(
               _sceneSettings.copyWith(background: choice),
@@ -536,6 +551,8 @@ class _ViewerScreenState extends State<ViewerScreen>
         useSafeArea: true,
         builder: (BuildContext context) => _VisualizationSheet(
           selected: _visualizationMode,
+          onSelectionFeedback: () =>
+              unawaited(_selectionHapticFeedback()),
           onSelected: _setVisualizationMode,
         ),
       ),
@@ -679,6 +696,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   void _toggleDiagnostics() {
+    unawaited(_selectionHapticFeedback());
     _closeMenu();
     if (_showDiagnostics) {
       _closeDiagnostics();
@@ -743,15 +761,14 @@ class _ViewerScreenState extends State<ViewerScreen>
     final String? pieceId = result.pieceId;
     if (pieceId == null) {
       if (_controller.pieceSnapshot?.selectedPieceId != null) {
-        await _controller.selectPiece(null);
+        await _clearSelectedPiece();
       } else {
         _toggleControlsVisibility();
       }
       return;
     }
-    final bool selected = await _controller.selectPiece(
-      pieceId,
-      reframeIfFocused: true,
+    final bool selected = await _performPieceAction(
+      () => _controller.selectPiece(pieceId, reframeIfFocused: true),
     );
     if (selected && mounted && !_controlsVisible) {
       setState(() => _controlsVisible = true);
@@ -769,8 +786,12 @@ class _ViewerScreenState extends State<ViewerScreen>
     setState(() => _piecesPanelOpen = false);
   }
 
+  Future<void> _clearSelectedPiece() async {
+    await _performPieceAction(() => _controller.selectPiece(null));
+  }
+
   Future<bool> _performPieceAction(Future<bool> Function() action) async {
-    unawaited(_pieceHapticFeedback());
+    unawaited(_selectionHapticFeedback());
     final bool applied = await action();
     if (!applied &&
         mounted &&
@@ -780,9 +801,9 @@ class _ViewerScreenState extends State<ViewerScreen>
     return applied;
   }
 
-  Future<void> _pieceHapticFeedback() async {
+  Future<void> _selectionHapticFeedback() async {
     try {
-      await HapticFeedback.lightImpact();
+      await HapticFeedback.selectionClick();
     } on PlatformException catch (error) {
       if (mounted) _showProbeMessage('Vibración no disponible: ${error.code}');
     } on MissingPluginException {
@@ -847,6 +868,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   void _toggleMenu() {
+    unawaited(_selectionHapticFeedback());
     final bool expand = !_menuExpanded;
     if (expand) _closeDiagnostics();
     setState(() {
@@ -872,6 +894,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   void _selectMenuGroup(String groupId) {
+    unawaited(_selectionHapticFeedback());
     final bool close = _activeMenuGroup == groupId;
     setState(() => _activeMenuGroup = close ? null : groupId);
     if (close) {
@@ -888,6 +911,8 @@ class _ViewerScreenState extends State<ViewerScreen>
       _closePiecesPanel();
     } else if (_showDiagnostics) {
       _closeDiagnostics();
+    } else if (_controller.selectedPiece != null) {
+      unawaited(_clearSelectedPiece());
     } else {
       Navigator.of(context).maybePop();
     }
@@ -901,6 +926,8 @@ class _ViewerScreenState extends State<ViewerScreen>
       _closePiecesPanel();
     } else if (_showDiagnostics) {
       _closeDiagnostics();
+    } else if (_controller.selectedPiece != null) {
+      unawaited(_clearSelectedPiece());
     }
   }
 
@@ -1008,19 +1035,23 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'camera',
         label: 'Cámara',
-        icon: Icons.camera_alt_outlined,
+        icon: AppIcons.data(AppIconMeaning.cameraMovement),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'reset-camera',
             label: 'Reiniciar cámara',
-            icon: Icons.center_focus_strong_rounded,
+            icon: AppIcons.data(AppIconMeaning.resetCamera),
             enabled: canProbe,
             onTap: _resetCamera,
           ),
           _ViewerMenuAction(
             id: 'auto-rotate',
             label: _controller.autoRotate ? 'Detener auto-giro' : 'Auto-giro',
-            icon: Icons.autorenew_rounded,
+            icon: AppIcons.data(
+              _controller.autoRotate
+                  ? AppIconMeaning.stopAutoRotate
+                  : AppIconMeaning.autoRotate,
+            ),
             enabled: canRotate,
             isActive: _controller.autoRotate,
             onTap: () => _setAutoRotate(!_controller.autoRotate),
@@ -1031,14 +1062,14 @@ class _ViewerScreenState extends State<ViewerScreen>
         _ViewerMenuGroup(
           id: 'animation',
           label: 'Animación',
-          icon: Icons.play_circle_outline_rounded,
+          icon: AppIcons.data(AppIconMeaning.animation),
           actions: <_ViewerMenuAction>[
             _ViewerMenuAction(
               id: 'animation-play-pause',
               label: animation.isPlaying ? 'Pausar' : 'Reproducir',
               icon: animation.isPlaying
-                  ? Icons.pause_rounded
-                  : Icons.play_arrow_rounded,
+                  ? AppIcons.data(AppIconMeaning.pause)
+                  : AppIcons.data(AppIconMeaning.play),
               enabled: canRotate,
               isActive: animation.isPlaying,
               onTap: _toggleAnimationPlayback,
@@ -1046,7 +1077,7 @@ class _ViewerScreenState extends State<ViewerScreen>
             _ViewerMenuAction(
               id: 'animation-restart',
               label: 'Reiniciar',
-              icon: Icons.replay_rounded,
+              icon: AppIcons.data(AppIconMeaning.restartAnimation),
               enabled: canRotate,
               onTap: _restartAnimation,
             ),
@@ -1055,26 +1086,26 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'scene',
         label: 'Escena',
-        icon: Icons.tune_rounded,
+        icon: AppIcons.data(AppIconMeaning.sceneControls),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'scene-light',
             label: 'Luz',
-            icon: Icons.wb_sunny_outlined,
+            icon: AppIcons.data(AppIconMeaning.light),
             enabled: canProbe && _sceneSettingsLoaded,
             onTap: _showLightingSheet,
           ),
           _ViewerMenuAction(
             id: 'scene-background',
             label: 'Fondo',
-            icon: Icons.palette_outlined,
+            icon: AppIcons.data(AppIconMeaning.background),
             enabled: canProbe && _sceneSettingsLoaded,
             onTap: _showBackgroundSheet,
           ),
           _ViewerMenuAction(
             id: 'scene-visualization',
             label: 'Visualización',
-            icon: Icons.view_in_ar_outlined,
+            icon: AppIcons.data(AppIconMeaning.visualization),
             enabled: canRotate && _sceneSettingsLoaded,
             onTap: _showVisualizationSheet,
           ),
@@ -1083,12 +1114,16 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'measure',
         label: 'Medir',
-        icon: Icons.straighten_rounded,
+        icon: AppIcons.data(AppIconMeaning.measurement),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'bounds',
-            label: 'Caja',
-            icon: Icons.crop_free_rounded,
+            label: _boundsEnabled ? 'Ocultar caja' : 'Mostrar caja',
+            icon: AppIcons.data(
+              _boundsEnabled
+                  ? AppIconMeaning.hidden
+                  : AppIconMeaning.bounds,
+            ),
             enabled: canMeasure,
             isActive: _boundsEnabled,
             onTap: _toggleBounds,
@@ -1099,12 +1134,12 @@ class _ViewerScreenState extends State<ViewerScreen>
         _ViewerMenuGroup(
           id: 'pieces',
           label: 'Piezas',
-          icon: Icons.category_outlined,
+          icon: AppIcons.data(AppIconMeaning.pieces),
           actions: <_ViewerMenuAction>[
             _ViewerMenuAction(
               id: 'open-pieces',
               label: 'Abrir piezas',
-              icon: Icons.account_tree_outlined,
+              icon: AppIcons.data(AppIconMeaning.hierarchy),
               enabled: canRotate,
               onTap: _openPiecesPanel,
             ),
@@ -1113,20 +1148,27 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'view',
         label: 'Vista',
-        icon: Icons.view_in_ar_outlined,
+        icon: AppIcons.data(AppIconMeaning.views),
         actions: <_ViewerMenuAction>[
           for (final ViewerViewPreset preset in ViewerViewPreset.values)
             _ViewerMenuAction(
               id: 'view-${preset.channelId}',
               label: preset.label,
               icon: switch (preset) {
-                ViewerViewPreset.front => Icons.arrow_upward_rounded,
-                ViewerViewPreset.right => Icons.arrow_forward_rounded,
-                ViewerViewPreset.back => Icons.arrow_downward_rounded,
-                ViewerViewPreset.left => Icons.arrow_back_rounded,
-                ViewerViewPreset.above => Icons.keyboard_arrow_up_rounded,
-                ViewerViewPreset.below => Icons.keyboard_arrow_down_rounded,
-                ViewerViewPreset.isometric => Icons.view_in_ar_outlined,
+                ViewerViewPreset.front =>
+                  AppIcons.data(AppIconMeaning.front),
+                ViewerViewPreset.right =>
+                  AppIcons.data(AppIconMeaning.right),
+                ViewerViewPreset.back =>
+                  AppIcons.data(AppIconMeaning.rear),
+                ViewerViewPreset.left =>
+                  AppIcons.data(AppIconMeaning.left),
+                ViewerViewPreset.above =>
+                  AppIcons.data(AppIconMeaning.top),
+                ViewerViewPreset.below =>
+                  AppIcons.data(AppIconMeaning.bottom),
+                ViewerViewPreset.isometric =>
+                  AppIcons.data(AppIconMeaning.isometric),
               },
               enabled: canRotate,
               isActive: _viewState.current == preset,
@@ -1136,13 +1178,13 @@ class _ViewerScreenState extends State<ViewerScreen>
       ),
       _ViewerMenuGroup(
         id: 'info',
-        label: 'Info',
-        icon: Icons.info_outline_rounded,
+        label: 'Información',
+        icon: AppIcons.data(AppIconMeaning.info),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'model-info',
             label: 'Datos del modelo',
-            icon: Icons.description_outlined,
+            icon: AppIcons.data(AppIconMeaning.modelDetails),
             enabled: canRotate,
             onTap: _showModelInfo,
           ),
@@ -1151,12 +1193,12 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'capture',
         label: 'Captura',
-        icon: Icons.photo_camera_outlined,
+        icon: AppIcons.data(AppIconMeaning.capture),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'capture-model',
             label: 'Captura',
-            icon: Icons.camera_alt_outlined,
+            icon: AppIcons.data(AppIconMeaning.screenshot),
             enabled: canRotate,
             onTap: _captureScreenshot,
           ),
@@ -1165,20 +1207,32 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'developer',
         label: 'Desarrollador',
-        icon: Icons.build_outlined,
+        icon: AppIcons.data(AppIconMeaning.developer),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'background',
-            label: 'Fondo transparente/sólido',
-            icon: Icons.layers_outlined,
+            label: backgroundMode == 'transparent'
+                ? 'Fondo sólido'
+                : 'Fondo transparente',
+            icon: AppIcons.data(
+              backgroundMode == 'transparent'
+                  ? AppIconMeaning.background
+                  : AppIconMeaning.transparentBackground,
+            ),
             enabled: canProbe,
             isActive: backgroundMode == 'transparent',
             onTap: _toggleBackgroundMode,
           ),
           _ViewerMenuAction(
             id: 'texture-b',
-            label: 'Textura B',
-            icon: Icons.image_outlined,
+            label: data?.surfaceSource == 'surfaceTexture'
+                ? 'Usar textura A'
+                : 'Usar textura B',
+            icon: AppIcons.data(
+              data?.surfaceSource == 'surfaceTexture'
+                  ? AppIconMeaning.textureA
+                  : AppIconMeaning.texture,
+            ),
             enabled: canProbe,
             isActive: data == null
                 ? null
@@ -1188,51 +1242,69 @@ class _ViewerScreenState extends State<ViewerScreen>
           _ViewerMenuAction(
             id: 'reload',
             label: 'Recargar modelo',
-            icon: Icons.refresh_rounded,
+            icon: AppIcons.data(AppIconMeaning.reload),
             enabled: canProbe,
             onTap: _reloadModel,
           ),
           _ViewerMenuAction(
             id: 'measure-pixels',
             label: 'Medir píxeles',
-            icon: Icons.grid_on_rounded,
+            icon: AppIcons.data(AppIconMeaning.pixelGrid),
             enabled: canProbe,
             onTap: _measurePixels,
           ),
           _ViewerMenuAction(
             id: 'magenta',
             label: 'Fondo magenta',
-            icon: Icons.color_lens_outlined,
+            icon: AppIcons.data(AppIconMeaning.magentaBackground),
             enabled: canProbe,
             onTap: _paintMagenta,
           ),
           _ViewerMenuAction(
             id: 'theme-background',
             label: 'Fondo tema',
-            icon: Icons.palette_outlined,
+            icon: AppIcons.data(AppIconMeaning.themeBackground),
             enabled: canProbe,
             onTap: _paintTheme,
           ),
           _ViewerMenuAction(
             id: 'culling',
-            label: 'Sin culling',
-            icon: Icons.visibility_off_outlined,
+            label: data?.cullingDisabled == true
+                ? 'Activar culling'
+                : 'Desactivar culling',
+            icon: AppIcons.data(
+              data?.cullingDisabled == true
+                  ? AppIconMeaning.culling
+                  : AppIconMeaning.visible,
+            ),
             enabled: canProbe,
             isActive: data?.cullingDisabled,
             onTap: () => _toggleProbe('culling'),
           ),
           _ViewerMenuAction(
             id: 'sun',
-            label: 'Luz x4',
-            icon: Icons.wb_sunny_outlined,
+            label: data != null && data.sunIntensity > 80_000
+                ? 'Restablecer luz'
+                : 'Aumentar luz',
+            icon: AppIcons.data(
+              data != null && data.sunIntensity > 80_000
+                  ? AppIconMeaning.light
+                  : AppIconMeaning.sunBoost,
+            ),
             enabled: canProbe,
             isActive: data == null ? null : data.sunIntensity > 80_000,
             onTap: () => _toggleProbe('sun'),
           ),
           _ViewerMenuAction(
             id: 'ibl',
-            label: 'Sin IBL',
-            icon: Icons.nights_stay_outlined,
+            label: data != null && !data.iblEnabled
+                ? 'Activar IBL'
+                : 'Desactivar IBL',
+            icon: AppIcons.data(
+              data != null && !data.iblEnabled
+                  ? AppIconMeaning.light
+                  : AppIconMeaning.iblDisabled,
+            ),
             enabled: canProbe,
             isActive: data == null ? null : !data.iblEnabled,
             onTap: () => _toggleProbe('ibl'),
@@ -1359,7 +1431,7 @@ class _ViewerScreenState extends State<ViewerScreen>
               IconButton(
                 tooltip: 'Cerrar',
                 onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close_rounded),
+                icon: AppIcons.icon(AppIconMeaning.close),
               ),
             ],
           ),
@@ -1492,7 +1564,11 @@ class _ViewerScreenState extends State<ViewerScreen>
   @override
   Widget build(BuildContext context) {
     return PopScope<Object?>(
-      canPop: !_menuExpanded && !_showDiagnostics && !_piecesPanelOpen,
+      canPop:
+          !_menuExpanded &&
+          !_showDiagnostics &&
+          !_piecesPanelOpen &&
+          _controller.selectedPiece == null,
       onPopInvokedWithResult: _onPopInvoked,
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -1631,7 +1707,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                           duration: MediaQuery.of(context).disableAnimations
                               ? Duration.zero
                               : _controlsFadeDuration,
-                          curve: Curves.easeInOut,
+                          curve: AppCurves.easeInOutCubic,
                           child: IgnorePointer(
                             ignoring: !_controlsVisible,
                             child: AppSafeArea(
@@ -1669,8 +1745,9 @@ class _ViewerScreenState extends State<ViewerScreen>
                                               children: <Widget>[
                                                 _CircleControl(
                                                   tooltip: 'Atrás',
-                                                  icon: Icons
-                                                      .arrow_back_rounded,
+                                                  icon: AppIcons.data(
+                                                    AppIconMeaning.back,
+                                                  ),
                                                   palette: palette,
                                                   onPressed: _handleBack,
                                                 ),
@@ -1776,8 +1853,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                               ?.cameraFocused ??
                                                           false,
                                                   onClose: () async {
-                                                    await _controller
-                                                        .selectPiece(null);
+                                                    await _clearSelectedPiece();
                                                   },
                                                   onToggleVisibility:
                                                       _toggleSelectedVisibility,
@@ -1907,10 +1983,14 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                       ? 'Cerrar diagnóstico'
                                                       : 'Diagnóstico',
                                                   icon: _showDiagnostics
-                                                      ? Icons
-                                                            .keyboard_arrow_up_rounded
-                                                      : Icons
-                                                            .monitor_heart_outlined,
+                                                      ? AppIcons.data(
+                                                          AppIconMeaning
+                                                              .diagnosticsClose,
+                                                        )
+                                                      : AppIcons.data(
+                                                          AppIconMeaning
+                                                              .diagnostics,
+                                                        ),
                                                   palette: palette,
                                                   onPressed:
                                                       _toggleDiagnostics,
@@ -1966,6 +2046,10 @@ class _ViewerScreenState extends State<ViewerScreen>
                                               child: _AnimationBar(
                                                 info: animation!,
                                                 palette: palette,
+                                                onSelectionFeedback: () =>
+                                                    unawaited(
+                                                      _selectionHapticFeedback(),
+                                                    ),
                                                 onPlayPause:
                                                     _toggleAnimationPlayback,
                                                 onSelectAnimation:
@@ -2005,6 +2089,9 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                     _selectMenuGroup,
                                                 onAction:
                                                     (_ViewerMenuAction action) {
+                                                      unawaited(
+                                                        _selectionHapticFeedback(),
+                                                      );
                                                       action.onTap();
                                                       _closeMenu();
                                                     },
@@ -2099,7 +2186,11 @@ class _ErrorCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Icon(Icons.error_outline_rounded, size: 30, color: palette.error),
+          AppIcons.icon(
+            AppIconMeaning.error,
+            size: 24,
+            color: palette.error,
+          ),
           const SizedBox(height: AppSpacing.md),
           Text(
             'No se pudo abrir el modelo',
@@ -2129,14 +2220,14 @@ class _ErrorCard extends StatelessWidget {
           const SizedBox(height: AppSpacing.lg),
           AppButton(
             label: 'Reintentar',
-            icon: Icons.refresh_rounded,
+            icon: AppIcons.data(AppIconMeaning.reload),
             expand: true,
             onPressed: onRetry,
           ),
           const SizedBox(height: AppSpacing.sm),
           AppButton(
             label: 'Volver',
-            icon: Icons.arrow_back_rounded,
+            icon: AppIcons.data(AppIconMeaning.back),
             variant: AppButtonVariant.secondary,
             expand: true,
             onPressed: onBack,
@@ -2197,6 +2288,7 @@ class _AnimationBar extends StatefulWidget {
   const _AnimationBar({
     required this.info,
     required this.palette,
+    required this.onSelectionFeedback,
     required this.onPlayPause,
     required this.onSelectAnimation,
     required this.onSeek,
@@ -2206,6 +2298,7 @@ class _AnimationBar extends StatefulWidget {
 
   final ViewerAnimationInfo info;
   final AppPalette palette;
+  final VoidCallback onSelectionFeedback;
   final VoidCallback onPlayPause;
   final ValueChanged<int> onSelectAnimation;
   final ValueChanged<double> onSeek;
@@ -2264,11 +2357,14 @@ class _AnimationBarState extends State<_AnimationBar> {
                 tooltip: widget.info.isPlaying
                     ? 'Pausar animación'
                     : 'Reproducir animación',
-                onPressed: widget.onPlayPause,
+                onPressed: () {
+                  widget.onSelectionFeedback();
+                  widget.onPlayPause();
+                },
                 icon: Icon(
                   widget.info.isPlaying
-                      ? Icons.pause_rounded
-                      : Icons.play_arrow_rounded,
+                      ? AppIcons.data(AppIconMeaning.pause)
+                      : AppIcons.data(AppIconMeaning.play),
                 ),
                 color: widget.palette.textPrimary,
                 constraints: const BoxConstraints.tightFor(
@@ -2299,7 +2395,10 @@ class _AnimationBarState extends State<_AnimationBar> {
                           ),
                       ],
                       onChanged: (int? index) {
-                        if (index != null) widget.onSelectAnimation(index);
+                        if (index != null) {
+                          widget.onSelectionFeedback();
+                          widget.onSelectAnimation(index);
+                        }
                       },
                     ),
                   ),
@@ -2340,7 +2439,10 @@ class _AnimationBarState extends State<_AnimationBar> {
               ),
               PopupMenuButton<double>(
                 tooltip: 'Velocidad',
-                onSelected: widget.onSpeedChanged,
+                onSelected: (double speed) {
+                  widget.onSelectionFeedback();
+                  widget.onSpeedChanged(speed);
+                },
                 itemBuilder: (BuildContext context) => <PopupMenuEntry<double>>[
                   for (final double speed in <double>[0.5, 1, 2])
                     PopupMenuItem<double>(
@@ -2363,9 +2465,16 @@ class _AnimationBarState extends State<_AnimationBar> {
               ),
               IconButton(
                 tooltip: widget.info.loop ? 'Desactivar bucle' : 'Activar bucle',
-                onPressed: () => widget.onLoopChanged(!widget.info.loop),
+                onPressed: () {
+                  widget.onSelectionFeedback();
+                  widget.onLoopChanged(!widget.info.loop);
+                },
                 icon: Icon(
-                  Icons.repeat_rounded,
+                  AppIcons.data(
+                    widget.info.loop
+                        ? AppIconMeaning.loop
+                        : AppIconMeaning.loopOnce,
+                  ),
                   color: widget.info.loop
                       ? widget.palette.accent
                       : widget.palette.textSecondary,
@@ -2401,9 +2510,16 @@ class _MeasurementPanel extends StatelessWidget {
     required this.onCycleUnit,
   });
 
-  static const Color _xColor = Color(0xFFFF7777);
-  static const Color _yColor = Color(0xFF66D18A);
-  static const Color _zColor = Color(0xFF78B7FF);
+  static const List<Color> _lightAxisColors = <Color>[
+    Color(0xFFB3261E),
+    Color(0xFF216E39),
+    Color(0xFF145AA1),
+  ];
+  static const List<Color> _darkAxisColors = <Color>[
+    Color(0xFFFF8A80),
+    Color(0xFF81C995),
+    Color(0xFF86BDFF),
+  ];
 
   final ViewerDiagnostics? diagnostics;
   final MeasurementUnit unit;
@@ -2411,9 +2527,11 @@ class _MeasurementPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final AppPalette palette = Theme.of(context).brightness == Brightness.dark
-        ? AppColors.dark
-        : AppColors.light;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final List<Color> axisColors = isDark
+        ? _darkAxisColors
+        : _lightAxisColors;
     final TextStyle measurementStyle = AppType.numeric.copyWith(
       color: palette.textPrimary,
     );
@@ -2442,7 +2560,7 @@ class _MeasurementPanel extends StatelessWidget {
                           diagnostics?.dimensionX,
                           unit,
                         ),
-                        style: const TextStyle(color: _xColor),
+                        style: TextStyle(color: axisColors[0]),
                       ),
                       const TextSpan(text: ' × '),
                       TextSpan(
@@ -2450,7 +2568,7 @@ class _MeasurementPanel extends StatelessWidget {
                           diagnostics?.dimensionY,
                           unit,
                         ),
-                        style: const TextStyle(color: _yColor),
+                        style: TextStyle(color: axisColors[1]),
                       ),
                       const TextSpan(text: ' × '),
                       TextSpan(
@@ -2458,7 +2576,7 @@ class _MeasurementPanel extends StatelessWidget {
                           diagnostics?.dimensionZ,
                           unit,
                         ),
-                        style: const TextStyle(color: _zColor),
+                        style: TextStyle(color: axisColors[2]),
                       ),
                       TextSpan(text: ' ${unit.label}'),
                     ],
@@ -2472,8 +2590,9 @@ class _MeasurementPanel extends StatelessWidget {
             ActionChip(
               label: Text(unit.label),
               onPressed: onCycleUnit,
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.standard,
+              materialTapTargetSize: MaterialTapTargetSize.padded,
+              labelStyle: TextStyle(color: palette.textPrimary),
               tooltip: 'Cambiar unidad',
             ),
           ],
@@ -2512,16 +2631,15 @@ class _ViewCycleButton extends StatelessWidget {
           padding: EdgeInsets.zero,
           child: TextButton.icon(
             onPressed: enabled ? onPressed : null,
-            icon: const Icon(Icons.view_in_ar_outlined, size: 18),
+            icon: AppIcons.icon(AppIconMeaning.views),
             label: Text(label),
             style: TextButton.styleFrom(
               foregroundColor: palette.textPrimary,
+              minimumSize: const Size(0, 48),
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.md,
-                vertical: AppSpacing.sm,
               ),
-              visualDensity: VisualDensity.compact,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              tapTargetSize: MaterialTapTargetSize.padded,
             ),
           ),
         ),
@@ -2562,7 +2680,7 @@ class _ViewerMenuGroup {
   final List<_ViewerMenuAction> actions;
 }
 
-class _SpeedDial extends StatelessWidget {
+class _SpeedDial extends StatefulWidget {
   const _SpeedDial({
     required this.groups,
     required this.expanded,
@@ -2590,102 +2708,139 @@ class _SpeedDial extends StatelessWidget {
   final AppPalette palette;
 
   @override
+  State<_SpeedDial> createState() => _SpeedDialState();
+}
+
+class _SpeedDialState extends State<_SpeedDial> {
+  final ScrollController _groupScrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _groupScrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
-      clipBehavior: Clip.none,
-      children: <Widget>[
-        for (int index = 0; index < groups.length; index++)
-          _buildGroup(groups[index], index),
-        for (int index = 0; index < groups.length; index++)
-          if (activeGroup == groups[index].id)
-            _buildActions(groups[index], index),
-        Positioned(
-          left: AppSpacing.sm,
-          bottom: AppSpacing.lg + bottomOffset,
-          child: _CircleControl(
-            tooltip: expanded ? 'Cerrar herramientas' : 'Herramientas',
-            icon: expanded ? Icons.close_rounded : Icons.add_rounded,
-            palette: palette,
-            onPressed: onToggle,
-            isActive: expanded,
-            semanticValue: expanded ? 'Abierto' : 'Cerrado',
-          ),
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double groupTop = math.min(
+          AppSpacing.sm,
+          constraints.maxHeight,
+        );
+        final double groupBottom = math.min(
+          widget.bottomOffset + AppSpacing.lg + 56,
+          math.max(0.0, constraints.maxHeight - groupTop),
+        );
+        return Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Positioned(
+              left: AppSpacing.sm,
+              top: groupTop,
+              bottom: groupBottom,
+              width: 48,
+              child: IgnorePointer(
+                ignoring: !widget.expanded,
+                child: ListView.builder(
+                  key: const ValueKey<String>('viewer-menu-groups'),
+                  controller: _groupScrollController,
+                  reverse: true,
+                  primary: false,
+                  padding: EdgeInsets.zero,
+                  physics: widget.expanded
+                      ? const ClampingScrollPhysics()
+                      : const NeverScrollableScrollPhysics(),
+                  itemCount: widget.groups.length,
+                  itemExtent: 56,
+                  itemBuilder: (BuildContext context, int index) =>
+                      _buildGroup(widget.groups[index], index),
+                ),
+              ),
+            ),
+            for (final _ViewerMenuGroup group in widget.groups)
+              if (widget.activeGroup == group.id) _buildActions(group),
+            Positioned(
+              left: AppSpacing.sm,
+              bottom: AppSpacing.lg + widget.bottomOffset,
+              child: _CircleControl(
+                tooltip: widget.expanded
+                    ? 'Cerrar herramientas'
+                    : 'Herramientas',
+                icon: AppIcons.data(
+                  widget.expanded ? AppIconMeaning.close : AppIconMeaning.add,
+                ),
+                palette: widget.palette,
+                onPressed: widget.onToggle,
+                isActive: widget.expanded,
+                semanticValue: widget.expanded ? 'Abierto' : 'Cerrado',
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
   Widget _buildGroup(_ViewerMenuGroup group, int index) {
-    final double baseBottom = AppSpacing.lg + 56;
-    final double groupSpacing = groups.length < 2
-        ? 56
-        : ((availableHeight - baseBottom - 48) / (groups.length - 1))
-              .clamp(24.0, 56.0)
-              .toDouble();
-    final double start = groups.length < 2
+    final double start = widget.groups.length < 2
         ? 0
-        : 0.18 * index / (groups.length - 1);
+        : 0.18 * index / (widget.groups.length - 1);
     final Interval interval = Interval(
       start,
       1,
-      curve: Curves.easeOutCubic,
+      curve: AppCurves.easeOutCubic,
     );
-    return Positioned(
-      left: AppSpacing.sm,
-      bottom: bottomOffset + baseBottom + index * groupSpacing,
-      child: AnimatedBuilder(
-        key: ValueKey<String>(group.id),
-        animation: menuAnimation,
-        builder: (BuildContext context, Widget? _) {
-          final double value = interval.transform(menuAnimation.value);
-          return Visibility(
-            visible: value > 0.001,
-            maintainAnimation: true,
-            maintainState: true,
-            child: IgnorePointer(
-              ignoring: !expanded,
-              child: Opacity(
-                opacity: value,
-                child: Transform.translate(
-                  offset: Offset(0, (1 - value) * 12),
-                  child: Transform.scale(
-                    scale: 0.8 + (0.2 * value),
-                    child: _CircleControl(
-                      tooltip: group.label,
-                      icon: group.icon,
-                      palette: palette,
-                      isActive: activeGroup == group.id,
-                      semanticValue: activeGroup == group.id
-                          ? 'Abierto'
-                          : 'Cerrado',
-                      onPressed: () => onSelectGroup(group.id),
-                    ),
-                  ),
+    return AnimatedBuilder(
+      key: ValueKey<String>(group.id),
+      animation: widget.menuAnimation,
+      builder: (BuildContext context, Widget? _) {
+        final double value = interval.transform(widget.menuAnimation.value);
+        return Visibility(
+          visible: value > 0.001,
+          maintainAnimation: true,
+          maintainState: true,
+          child: Opacity(
+            opacity: value,
+            child: Transform.translate(
+              offset: Offset(0, (1 - value) * 12),
+              child: Transform.scale(
+                scale: 0.8 + (0.2 * value),
+                child: _CircleControl(
+                  tooltip: group.label,
+                  icon: group.icon,
+                  palette: widget.palette,
+                  isActive: widget.activeGroup == group.id,
+                  semanticValue: widget.activeGroup == group.id
+                      ? 'Abierto'
+                      : 'Cerrado',
+                  onPressed: () => widget.onSelectGroup(group.id),
                 ),
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildActions(_ViewerMenuGroup group, int groupIndex) {
+  Widget _buildActions(_ViewerMenuGroup group) {
     if (group.actions.isEmpty) return const SizedBox.shrink();
     final int rows = (group.actions.length / 3).ceil();
     final double gridHeight = rows * 48 + (rows - 1) * AppSpacing.sm;
-    final double baseBottom = AppSpacing.lg + 56;
-    final double groupSpacing = groups.length < 2
-        ? 56
-        : ((availableHeight - baseBottom - 48) / (groups.length - 1))
-              .clamp(24.0, 56.0)
-              .toDouble();
-    final double groupCenter = baseBottom + groupIndex * groupSpacing + 24;
+    final double visibleGridHeight = math.min(
+      gridHeight,
+      widget.availableHeight,
+    );
+    final double maxBottom = math.max(
+      0.0,
+      widget.availableHeight - visibleGridHeight,
+    );
     final double bottom =
-        bottomOffset +
-        (groupCenter - gridHeight / 2)
-            .clamp(0, math.max(0, availableHeight - gridHeight))
+        widget.bottomOffset +
+        ((widget.availableHeight - visibleGridHeight) / 2)
+            .clamp(0, maxBottom)
             .toDouble();
 
     return Positioned(
@@ -2693,10 +2848,13 @@ class _SpeedDial extends StatelessWidget {
       bottom: bottom,
       child: SizedBox(
         width: 3 * 48 + 2 * AppSpacing.sm,
-        height: gridHeight,
+        height: visibleGridHeight,
         child: GridView.count(
           padding: EdgeInsets.zero,
-          physics: const NeverScrollableScrollPhysics(),
+          primary: false,
+          physics: gridHeight > visibleGridHeight
+              ? const ClampingScrollPhysics()
+              : const NeverScrollableScrollPhysics(),
           crossAxisCount: 3,
           crossAxisSpacing: AppSpacing.sm,
           mainAxisSpacing: AppSpacing.sm,
@@ -2716,19 +2874,22 @@ class _SpeedDial extends StatelessWidget {
     final Interval interval = Interval(
       start,
       start + 0.5,
-      curve: Curves.easeOutCubic,
+      curve: AppCurves.easeOutCubic,
     );
     return AnimatedBuilder(
       key: ValueKey<String>(action.id),
-      animation: actionsAnimation,
+      animation: widget.actionsAnimation,
       builder: (BuildContext context, Widget? _) {
-        final double value = interval.transform(actionsAnimation.value);
+        final double value = interval.transform(
+          widget.actionsAnimation.value,
+        );
         return Visibility(
           visible: value > 0.001,
           maintainAnimation: true,
           maintainState: true,
           child: IgnorePointer(
-            ignoring: !expanded || !action.enabled || value < 0.7,
+            ignoring:
+                !widget.expanded || !action.enabled || value < 0.7,
             child: Opacity(
               opacity: value,
               child: Transform.scale(
@@ -2737,7 +2898,7 @@ class _SpeedDial extends StatelessWidget {
                   button: true,
                   enabled: action.enabled,
                   label: action.label,
-                  onTap: action.enabled ? () => onAction(action) : null,
+                  onTap: action.enabled ? () => widget.onAction(action) : null,
                   value: action.isActive == null
                       ? null
                       : action.isActive!
@@ -2752,8 +2913,9 @@ class _SpeedDial extends StatelessWidget {
                       child: IconButton(
                         tooltip: action.label,
                         onPressed: action.enabled
-                            ? () => onAction(action)
+                            ? () => widget.onAction(action)
                             : null,
+                        disabledColor: widget.palette.textSecondary,
                         iconSize: 20,
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints.tightFor(
@@ -2761,8 +2923,8 @@ class _SpeedDial extends StatelessWidget {
                           height: 48,
                         ),
                         color: action.isActive == true
-                            ? palette.accent
-                            : palette.textPrimary,
+                            ? widget.palette.accent
+                            : widget.palette.textPrimary,
                         icon: Icon(action.icon),
                       ),
                     ),
@@ -2986,12 +3148,12 @@ class _DiagnosticsPanel extends StatelessWidget {
                 ),
                 TextButton.icon(
                   onPressed: onCopy,
-                  icon: const Icon(Icons.copy_rounded, size: 16),
+                  icon: AppIcons.icon(AppIconMeaning.copy),
                   label: const Text('Copiar'),
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(48, 48),
+                    tapTargetSize: MaterialTapTargetSize.padded,
                   ),
                 ),
               ],
@@ -3122,7 +3284,7 @@ class _SceneSheetFrame extends StatelessWidget {
                     IconButton(
                       tooltip: 'Cerrar',
                       onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
+                      icon: AppIcons.icon(AppIconMeaning.close),
                     ),
                   ],
                 ),
@@ -3138,9 +3300,14 @@ class _SceneSheetFrame extends StatelessWidget {
 }
 
 class _LightingSheet extends StatefulWidget {
-  const _LightingSheet({required this.settings, required this.onChanged});
+  const _LightingSheet({
+    required this.settings,
+    required this.onChanged,
+    required this.onSelectionFeedback,
+  });
 
   final ViewerSceneSettings settings;
+  final VoidCallback onSelectionFeedback;
   final void Function(
     ViewerSceneSettings settings, {
     required bool persist,
@@ -3162,7 +3329,7 @@ class _LightingSheetState extends State<_LightingSheet> {
   Widget build(BuildContext context) {
     return _SceneSheetFrame(
       title: 'Luz',
-      icon: Icons.wb_sunny_outlined,
+      icon: AppIcons.data(AppIconMeaning.light),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -3178,6 +3345,7 @@ class _LightingSheetState extends State<_LightingSheet> {
                   selected: preset == _settings.lightPreset,
                   onSelected: (bool selected) {
                     if (selected) {
+                      widget.onSelectionFeedback();
                       _update(
                         _settings.copyWith(
                           lightPreset: preset,
@@ -3256,7 +3424,7 @@ class _LightingSheetState extends State<_LightingSheet> {
                 environmentRotationDegrees: 0,
               ),
             ),
-            icon: const Icon(Icons.restart_alt_rounded),
+            icon: AppIcons.icon(AppIconMeaning.reset),
             label: const Text('Restablecer'),
           ),
         ],
@@ -3266,10 +3434,15 @@ class _LightingSheetState extends State<_LightingSheet> {
 }
 
 class _BackgroundSheet extends StatefulWidget {
-  const _BackgroundSheet({required this.selected, required this.onSelected});
+  const _BackgroundSheet({
+    required this.selected,
+    required this.onSelected,
+    required this.onSelectionFeedback,
+  });
 
   final ViewerBackgroundChoice selected;
   final ValueChanged<ViewerBackgroundChoice> onSelected;
+  final VoidCallback onSelectionFeedback;
 
   @override
   State<_BackgroundSheet> createState() => _BackgroundSheetState();
@@ -3282,7 +3455,7 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
   Widget build(BuildContext context) {
     return _SceneSheetFrame(
       title: 'Fondo',
-      icon: Icons.palette_outlined,
+      icon: AppIcons.data(AppIconMeaning.background),
       child: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.sm,
@@ -3301,6 +3474,7 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
               selected: choice == _selected,
               onSelected: (bool selected) {
                 if (!selected) return;
+                widget.onSelectionFeedback();
                 setState(() => _selected = choice);
                 widget.onSelected(choice);
               },
@@ -3345,10 +3519,12 @@ class _VisualizationSheet extends StatefulWidget {
   const _VisualizationSheet({
     required this.selected,
     required this.onSelected,
+    required this.onSelectionFeedback,
   });
 
   final ViewerVisualizationMode selected;
   final Future<bool> Function(ViewerVisualizationMode mode) onSelected;
+  final VoidCallback onSelectionFeedback;
 
   @override
   State<_VisualizationSheet> createState() => _VisualizationSheetState();
@@ -3360,6 +3536,7 @@ class _VisualizationSheetState extends State<_VisualizationSheet> {
 
   Future<void> _select(ViewerVisualizationMode mode) async {
     if (_changing || mode == _selected) return;
+    widget.onSelectionFeedback();
     setState(() => _changing = true);
     final bool applied = await widget.onSelected(mode);
     if (!mounted) return;
@@ -3373,7 +3550,7 @@ class _VisualizationSheetState extends State<_VisualizationSheet> {
   Widget build(BuildContext context) {
     return _SceneSheetFrame(
       title: 'Visualización',
-      icon: Icons.view_in_ar_outlined,
+      icon: AppIcons.data(AppIconMeaning.visualization),
       child: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.sm,

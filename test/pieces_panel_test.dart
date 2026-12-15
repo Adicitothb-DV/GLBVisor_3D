@@ -168,6 +168,42 @@ void main() {
     expect(find.text('Soporte lateral'), findsNothing);
   });
 
+  testWidgets('el panel filtra modelos con más de cien piezas sin desbordarse', (
+    WidgetTester tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    const Size size = Size(320, 568);
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    final PieceSnapshot snapshot = _snapshot(
+      List<PieceInfo>.generate(
+        120,
+        (int index) => _piece('piece-$index', 'Pieza $index'),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: size,
+            textScaler: TextScaler.linear(1.3),
+          ),
+          child: Scaffold(
+            body: SizedBox(height: size.height, child: _panel(snapshot)),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.enterText(find.byType(TextField), '119');
+    await tester.pump();
+    expect(find.text('Pieza 119'), findsOneWidget);
+    expect(find.text('Pieza 118'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('el árbol contrae y expande los descendientes', (
     WidgetTester tester,
   ) async {
