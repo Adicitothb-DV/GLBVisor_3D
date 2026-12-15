@@ -2,6 +2,7 @@ package com.glbvisor.glbvisor.viewer
 
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
@@ -38,6 +39,13 @@ internal data class ModelStats(
  * de render: gltfio y Filament no son seguros entre hilos.
  */
 internal class ModelLoader(private val engine: Engine, private val scene: Scene) {
+    private data class ClayMaterialBinding(
+        val renderableInstance: Int,
+        val primitiveIndex: Int,
+        val original: MaterialInstance,
+        val clay: MaterialInstance,
+    )
+
     private val materialProvider = UbershaderProvider(engine)
     private val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
     private val resourceLoader = ResourceLoader(engine)
@@ -46,6 +54,7 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     private var sourceBuffer: ByteBuffer? = null
     private var loading = false
     private var stats = ModelStats()
+    private var clayMaterialBindings: List<ClayMaterialBinding>? = null
 
     val isLoading: Boolean
         get() = loading
@@ -149,6 +158,87 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     }
 
     /**
+     * Replaces material instances with neutral, map-free copies. The original
+     * instances remain untouched so switching back does not reload the asset.
+     */
+    fun setClayMode(enabled: Boolean) {
+        if (enabled) {
+            if (clayMaterialBindings != null) return
+            val current = asset ?: throw IllegalStateException("No hay un modelo listo.")
+            val manager = engine.renderableManager
+            val bindings = mutableListOf<ClayMaterialBinding>()
+            try {
+                for (entity in current.renderableEntities) {
+                    if (!manager.hasComponent(entity)) continue
+                    val renderable = manager.getInstance(entity)
+                    if (renderable == 0) continue
+                    for (primitiveIndex in 0 until manager.getPrimitiveCount(renderable)) {
+                        val original = manager.getMaterialInstanceAt(renderable, primitiveIndex)
+                        val material = original.material
+                        check(material.hasParameter("baseColorFactor")) {
+                            "El material no admite color base."
+                        }
+                        val clay = MaterialInstance.duplicate(original)
+                        val binding = ClayMaterialBinding(
+                            renderable,
+                            primitiveIndex,
+                            original,
+                            clay,
+                        )
+                        bindings.add(binding)
+                        clay.setParameter("baseColorFactor", 0.5f, 0.5f, 0.5f, 1f)
+                        for (parameter in CLAY_TEXTURE_INDEX_PARAMETERS) {
+                            if (material.hasParameter(parameter)) {
+                                clay.setParameter(parameter, -1)
+                            }
+                        }
+                        if (material.hasParameter("metallicFactor")) {
+                            clay.setParameter("metallicFactor", 0f)
+                        }
+                        if (material.hasParameter("roughnessFactor")) {
+                            clay.setParameter("roughnessFactor", 1f)
+                        }
+                        if (material.hasParameter("emissiveFactor")) {
+                            clay.setParameter("emissiveFactor", 0f, 0f, 0f)
+                        }
+                        manager.setMaterialInstanceAt(renderable, primitiveIndex, clay)
+                    }
+                }
+                check(bindings.isNotEmpty()) { "El modelo no contiene materiales editables." }
+                clayMaterialBindings = bindings
+            } catch (error: Throwable) {
+                for (binding in bindings.asReversed()) {
+                    manager.setMaterialInstanceAt(
+                        binding.renderableInstance,
+                        binding.primitiveIndex,
+                        binding.original,
+                    )
+                    engine.destroyMaterialInstance(binding.clay)
+                }
+                throw error
+            }
+        } else {
+            restoreClayMaterials()
+        }
+    }
+
+    private fun restoreClayMaterials() {
+        val bindings = clayMaterialBindings ?: return
+        val manager = engine.renderableManager
+        for (binding in bindings) {
+            manager.setMaterialInstanceAt(
+                binding.renderableInstance,
+                binding.primitiveIndex,
+                binding.original,
+            )
+        }
+        for (binding in bindings) {
+            engine.destroyMaterialInstance(binding.clay)
+        }
+        clayMaterialBindings = null
+    }
+
+    /**
      * Foto por renderable. "vis" del View no es fiable en esta version, asi que
      * se informa lo que si se puede comprobar: componente, capa, culling,
      * primitivas y nombre del material. */
@@ -189,6 +279,7 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     /** Libera el modelo actual (entidades, texturas y buffers de GPU). */
     fun destroyCurrent() {
         val current = asset ?: return
+        restoreClayMaterials()
         if (loading) {
             try {
                 resourceLoader.asyncCancelLoad()
@@ -269,5 +360,24 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
             )
         }
         return ModelBounds.union(nodeBounds)
+    }
+
+    private companion object {
+        val CLAY_TEXTURE_INDEX_PARAMETERS = arrayOf(
+            "baseColorIndex",
+            "normalIndex",
+            "metallicRoughnessIndex",
+            "aoIndex",
+            "emissiveIndex",
+            "clearCoatIndex",
+            "clearCoatRoughnessIndex",
+            "clearCoatNormalIndex",
+            "sheenColorIndex",
+            "sheenRoughnessIndex",
+            "volumeThicknessIndex",
+            "transmissionIndex",
+            "specularIndex",
+            "specularColorIndex",
+        )
     }
 }

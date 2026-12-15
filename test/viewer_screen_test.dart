@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glbvisor/core/theme/app_theme.dart';
+import 'package:glbvisor/features/viewer/data/scene_settings.dart';
 import 'package:glbvisor/features/viewer/data/viewer_source.dart';
 import 'package:glbvisor/features/viewer/viewer_screen.dart';
 import 'package:material_ui/material_ui.dart';
@@ -143,6 +144,89 @@ void main() {
     await tester.pump(const Duration(milliseconds: 240));
     expect(find.byTooltip('Cámara'), findsNothing);
     expect(find.byTooltip('Desarrollador'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Escena abre Luz, Fondo y Visualización', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.tap(find.byTooltip('Escena'));
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(find.byTooltip('Luz'), findsOneWidget);
+    expect(find.byTooltip('Fondo'), findsOneWidget);
+    expect(find.byTooltip('Visualización'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Luz'));
+    await tester.pumpAndSettle();
+    expect(find.text('Presets'), findsOneWidget);
+    expect(find.text('Estudio'), findsOneWidget);
+    expect(find.text('Suave'), findsOneWidget);
+    expect(find.text('Contraste'), findsOneWidget);
+    expect(find.text('Frontal'), findsOneWidget);
+    expect(find.byType(Slider), findsNWidgets(2));
+    expect(find.text('Restablecer'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Contraste'));
+    await tester.pump();
+    expect(calls, contains('setLighting'));
+    await tester.tap(find.text('Restablecer'));
+    await tester.pump();
+
+    final SharedPreferences preferences =
+        await SharedPreferences.getInstance();
+    expect(
+      preferences.getString(ViewerSceneSettings.lightPresetKey),
+      ViewerLightPreset.studio.id,
+    );
+    expect(preferences.getDouble(ViewerSceneSettings.intensityKey), 1);
+    expect(preferences.getDouble(ViewerSceneSettings.rotationKey), 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Fondo persiste el color y Visualización cambia sin recargar', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await _pumpViewer(tester, calls: calls);
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.tap(find.byTooltip('Escena'));
+    await tester.pump(const Duration(milliseconds: 420));
+    await tester.tap(find.byTooltip('Fondo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Azul grisáceo'));
+    await tester.pump();
+
+    final SharedPreferences preferences =
+        await SharedPreferences.getInstance();
+    expect(
+      preferences.getString(ViewerSceneSettings.backgroundKey),
+      ViewerBackgroundChoice.blueGray.id,
+    );
+    expect(find.byType(Texture), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Cerrar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.tap(find.byTooltip('Escena'));
+    await tester.pump(const Duration(milliseconds: 420));
+    await tester.tap(find.byTooltip('Visualización'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(ChoiceChip, 'Sin texturas (arcilla)'),
+    );
+    await tester.pump();
+    expect(calls, contains('setVisualMode'));
+    expect(find.byType(Texture), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Normal'));
+    await tester.pump();
+    expect(calls.where((String call) => call == 'loadModelAsset').length, 1);
     expect(tester.takeException(), isNull);
   });
 

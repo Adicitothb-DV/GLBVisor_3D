@@ -250,6 +250,23 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
+  Future<bool> setLighting({
+    required String preset,
+    required double intensityMultiplier,
+    required double environmentRotationDegrees,
+  }) {
+    return _featureAction(
+      () => _channel.setLighting(
+        preset: preset,
+        intensityMultiplier: intensityMultiplier,
+        environmentRotationDegrees: environmentRotationDegrees,
+      ),
+    );
+  }
+
+  Future<bool> setVisualMode(String mode) =>
+      _featureAction(() => _channel.setVisualMode(mode));
+
   Future<void> cameraTouchDown() => _cameraAction(_channel.cameraTouchDown);
 
   Future<void> cameraTouchUp() => _cameraAction(_channel.cameraTouchUp);

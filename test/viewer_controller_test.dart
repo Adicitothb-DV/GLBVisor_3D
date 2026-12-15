@@ -15,6 +15,10 @@ class _FakeChannel extends FilamentChannel {
   final List<String> calls = <String>[];
   int? lastCreateClearColor;
   bool? lastAutoRotate;
+  String? lastLightingPreset;
+  double? lastLightingIntensity;
+  double? lastEnvironmentRotation;
+  String? lastVisualMode;
   final List<String> cameraCalls = <String>[];
   double? lastFocalX;
   double? lastFocalY;
@@ -23,6 +27,8 @@ class _FakeChannel extends FilamentChannel {
   /// Si no es null, loadModelUri espera este Future antes de responder.
   Completer<void>? loadGate;
   FilamentException? uriError;
+  FilamentException? lightingError;
+  FilamentException? visualModeError;
   int uriCalls = 0;
 
   @override
@@ -74,6 +80,26 @@ class _FakeChannel extends FilamentChannel {
   Future<void> setBackgroundMode(String mode) async {
     calls.add('setBackgroundMode:$mode');
     lastBackgroundMode = mode;
+  }
+
+  @override
+  Future<void> setLighting({
+    required String preset,
+    required double intensityMultiplier,
+    required double environmentRotationDegrees,
+  }) async {
+    calls.add('setLighting');
+    lastLightingPreset = preset;
+    lastLightingIntensity = intensityMultiplier;
+    lastEnvironmentRotation = environmentRotationDegrees;
+    if (lightingError != null) throw lightingError!;
+  }
+
+  @override
+  Future<void> setVisualMode(String mode) async {
+    calls.add('setVisualMode');
+    lastVisualMode = mode;
+    if (visualModeError != null) throw visualModeError!;
   }
 
   @override
@@ -289,6 +315,31 @@ void main() {
 
     expect(controller.isModelReady, isTrue);
     expect(channel.calls, contains('loadModelUri:content://doc/1'));
+  });
+
+  test('el controlador reenvia ajustes de escena al canal nativo', () async {
+    final _FakeChannel channel = _FakeChannel();
+    final ViewerController controller = ViewerController(channel: channel);
+    await controller.initialize(
+      widthPx: 800,
+      heightPx: 600,
+      clearColor: const Color(bigArgb),
+    );
+
+    expect(
+      await controller.setLighting(
+        preset: 'front',
+        intensityMultiplier: 1.4,
+        environmentRotationDegrees: 135,
+      ),
+      isTrue,
+    );
+    expect(await controller.setVisualMode('clay'), isTrue);
+    expect(channel.lastLightingPreset, 'front');
+    expect(channel.lastLightingIntensity, 1.4);
+    expect(channel.lastEnvironmentRotation, 135);
+    expect(channel.lastVisualMode, 'clay');
+    expect(channel.calls, containsAll(<String>['setLighting', 'setVisualMode']));
   });
 
   test('el controlador reenvia el foco fisico del gesto al canal', () async {

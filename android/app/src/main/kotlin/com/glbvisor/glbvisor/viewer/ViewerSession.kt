@@ -418,6 +418,23 @@ internal class ViewerSession(
         }
     }
 
+    fun setLighting(
+        preset: LightingPreset,
+        intensityMultiplier: Float,
+        environmentRotationDegrees: Float,
+        result: MethodChannel.Result,
+    ) {
+        dispatchRendererCommand(result) {
+            it.setLighting(preset, intensityMultiplier, environmentRotationDegrees)
+        }
+    }
+
+    fun setVisualMode(mode: String, result: MethodChannel.Result) {
+        dispatchRendererCommand(result) {
+            check(it.setVisualMode(mode)) { "Modo de visualización desconocido: $mode" }
+        }
+    }
+
     fun cameraTouchDown(result: MethodChannel.Result) {
         dispatchRendererCommand(result) { it.cameraTouchDown() }
     }

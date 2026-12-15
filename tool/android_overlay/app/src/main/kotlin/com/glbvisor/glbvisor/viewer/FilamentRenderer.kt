@@ -156,6 +156,8 @@ internal class FilamentRenderer(
 
     private var sunIntensity = SUN_INTENSITY
     private var cullingDisabled = false
+    private var lightingPreset = LightingPreset.STUDIO
+    private var clayMode = false
 
     private var cameraDistance = 0f
     private var nearPlane = 0f
@@ -276,6 +278,53 @@ internal class FilamentRenderer(
         requestRender()
     }
 
+    fun setLighting(
+        preset: LightingPreset,
+        intensityMultiplier: Float,
+        environmentRotationDegrees: Float,
+    ) {
+        lightingPreset = preset
+        val parameters = LightingSettings.parametersFor(preset)
+        sunIntensity = parameters.sunIntensity * intensityMultiplier
+        val sunInstance = lightManager.getInstance(lightEntity)
+        lightManager.setIntensity(sunInstance, sunIntensity)
+        if (!parameters.followsCamera) {
+            lightManager.setDirection(
+                sunInstance,
+                parameters.sunDirectionX,
+                parameters.sunDirectionY,
+                parameters.sunDirectionZ,
+            )
+        }
+        iblIntensity = parameters.iblIntensity * intensityMultiplier
+        indirectLight?.let { light ->
+            light.intensity = iblIntensity
+            light.setRotation(environmentRotationMatrix(environmentRotationDegrees))
+        }
+        if (parameters.followsCamera) updateFrontLightDirection()
+        requestRender()
+    }
+
+    fun setVisualMode(mode: String): Boolean {
+        when (mode) {
+            "normal" -> {
+                if (!clayMode) return true
+                modelLoader.setClayMode(false)
+                clayMode = false
+            }
+
+            "clay" -> {
+                if (clayMode) return true
+                modelLoader.setClayMode(true)
+                clayMode = true
+            }
+
+            else -> return false
+        }
+        requestRender()
+        return true
+    }
+
     fun cameraTouchDown() {
         recordCameraInput()
         cameraGestureActive = true
@@ -352,7 +401,7 @@ internal class FilamentRenderer(
                 } else {
                     SUN_INTENSITY * 4f
                 }
-                lightManager.setIntensity(lightEntity, sunIntensity)
+                lightManager.setIntensity(lightManager.getInstance(lightEntity), sunIntensity)
             }
 
             PROBE_IBL -> {
@@ -528,6 +577,7 @@ internal class FilamentRenderer(
         if (!modelLoader.isLoading) return
         try {
             if (modelLoader.updateLoad()) {
+                if (clayMode) modelLoader.setClayMode(true)
                 val listener = loadListener
                 loadListener = null
                 modelLoaded = true
@@ -679,7 +729,35 @@ internal class FilamentRenderer(
             target[0].toDouble(), target[1].toDouble(), target[2].toDouble(),
             0.0, 1.0, 0.0,
         )
+        if (LightingSettings.parametersFor(lightingPreset).followsCamera) {
+            updateFrontLightDirection()
+        }
         requestRender()
+    }
+
+    private fun updateFrontLightDirection() {
+        val x = target[0] - eye[0]
+        val y = target[1] - eye[1]
+        val z = target[2] - eye[2]
+        val length = kotlin.math.sqrt(x * x + y * y + z * z)
+        if (length <= 0f) return
+        lightManager.setDirection(
+            lightManager.getInstance(lightEntity),
+            x / length,
+            y / length,
+            z / length,
+        )
+    }
+
+    private fun environmentRotationMatrix(degrees: Float): FloatArray {
+        val radians = Math.toRadians(degrees.toDouble())
+        val cosine = cos(radians).toFloat()
+        val sine = sin(radians).toFloat()
+        return floatArrayOf(
+            cosine, 0f, -sine,
+            0f, 1f, 0f,
+            sine, 0f, cosine,
+        )
     }
 
     private fun updateBoundsOverlay(throwOnError: Boolean = false) {

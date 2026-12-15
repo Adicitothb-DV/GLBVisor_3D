@@ -352,6 +352,22 @@ class FilamentChannel {
     return _invoke<void>('setBackgroundMode', <String, Object?>{'mode': mode});
   }
 
+  Future<void> setLighting({
+    required String preset,
+    required double intensityMultiplier,
+    required double environmentRotationDegrees,
+  }) {
+    return _invoke<void>('setLighting', <String, Object?>{
+      'preset': preset,
+      'intensityMultiplier': intensityMultiplier,
+      'environmentRotationDegrees': environmentRotationDegrees,
+    });
+  }
+
+  Future<void> setVisualMode(String mode) {
+    return _invoke<void>('setVisualMode', <String, Object?>{'mode': mode});
+  }
+
   Future<void> cameraGesture({
     required double orbitDx,
     required double orbitDy,

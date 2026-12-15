@@ -15,6 +15,7 @@ import '../../core/widgets/app_safe_area.dart';
 import '../../core/widgets/glass_panel.dart';
 import 'data/filament_channel.dart';
 import 'data/measurement_unit.dart';
+import 'data/scene_settings.dart';
 import 'data/viewer_error_messages.dart';
 import 'data/viewer_source.dart';
 import 'data/view_preset.dart';
@@ -41,9 +42,9 @@ class _ViewerScreenState extends State<ViewerScreen>
   static const String _measurementUnitKey = 'glbvisor_measure_unit_v1';
 
   final ViewerController _controller = ViewerController();
-  late final Widget _viewerLayer;
   late final AnimationController _menuAnimation;
   late final AnimationController _actionsAnimation;
+  late final Future<void> _sceneSettingsReady;
   late ViewerSource _source;
   bool _loadRequested = false;
   int _lastRecordedGeneration = 0;
@@ -53,7 +54,11 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _refreshingDiagnostics = false;
   bool _boundsEnabled = false;
   bool _measurementUnitTouched = false;
+  bool _sceneSettingsLoaded = false;
+  bool _sceneSettingsTouched = false;
   MeasurementUnit _measurementUnit = MeasurementUnit.meters;
+  ViewerSceneSettings _sceneSettings = const ViewerSceneSettings();
+  ViewerVisualizationMode _visualizationMode = ViewerVisualizationMode.normal;
   ViewerViewState _viewState = const ViewerViewState();
   String? _lastBoundsError;
   String? _activeMenuGroup;
@@ -73,15 +78,7 @@ class _ViewerScreenState extends State<ViewerScreen>
       duration: const Duration(milliseconds: 400),
       reverseDuration: const Duration(milliseconds: 320),
     );
-    _viewerLayer = FilamentView(
-      controller: _controller,
-      onCreated: _handleCreated,
-      onTap: _toggleControlsVisibility,
-      onGestureStart: _closeMenu,
-      onCameraMoved: _markViewFree,
-      onCameraReset: _markViewIsometric,
-      borderRadius: 0,
-    );
+    _sceneSettingsReady = _restoreSceneSettings();
     registerActiveViewer(_replaceSource);
     _controller.addListener(_handleControllerChanged);
     unawaited(_restoreMeasurementUnit());
@@ -137,6 +134,43 @@ class _ViewerScreenState extends State<ViewerScreen>
       setState(() => _measurementUnit = restored);
     } on Exception catch (error) {
       if (mounted) _showProbeMessage('No se pudo leer la unidad: $error');
+    }
+  }
+
+  Future<void> _restoreSceneSettings() async {
+    try {
+      final SharedPreferences preferences =
+          await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final ViewerSceneSettings restored =
+          ViewerSceneSettings.restore(preferences);
+      if (!_sceneSettingsTouched) {
+        setState(() {
+          _sceneSettings = restored;
+          _sceneSettingsLoaded = true;
+        });
+      } else {
+        setState(() => _sceneSettingsLoaded = true);
+      }
+    } on Exception catch (error) {
+      if (!mounted) return;
+      setState(() => _sceneSettingsLoaded = true);
+      _showProbeMessage('No se pudieron leer las preferencias de escena: $error');
+    }
+  }
+
+  Future<void> _persistSceneSettings() async {
+    try {
+      final SharedPreferences preferences =
+          await SharedPreferences.getInstance();
+      final bool saved = await _sceneSettings.persist(preferences);
+      if (!saved && mounted) {
+        _showProbeMessage('No se pudieron guardar las preferencias de escena.');
+      }
+    } on Exception catch (error) {
+      if (mounted) {
+        _showProbeMessage('No se pudieron guardar las preferencias: $error');
+      }
     }
   }
 
@@ -211,7 +245,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   void _replaceSource(ViewerSource next) {
     if (!mounted) return;
     setState(() => _source = next);
-    if (_controller.textureId != null) {
+    if (_controller.textureId != null && _sceneSettingsLoaded) {
       _loadRequested = true;
       unawaited(_controller.loadSource(next));
     }
@@ -220,7 +254,131 @@ class _ViewerScreenState extends State<ViewerScreen>
   void _handleCreated() {
     if (_loadRequested) return;
     _loadRequested = true;
-    unawaited(_controller.loadSource(_source));
+    unawaited(_startViewerWithSceneSettings());
+  }
+
+  Future<void> _startViewerWithSceneSettings() async {
+    await _sceneSettingsReady;
+    if (!mounted) return;
+    await _applySceneSettingsToViewer();
+    if (!mounted) return;
+    await _controller.loadSource(_source);
+  }
+
+  Future<void> _applySceneSettingsToViewer() async {
+    final bool lightingApplied = await _controller.setLighting(
+      preset: _sceneSettings.lightPreset.id,
+      intensityMultiplier: _sceneSettings.intensityMultiplier,
+      environmentRotationDegrees: _sceneSettings.environmentRotationDegrees,
+    );
+    if (!lightingApplied && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo aplicar la iluminación.',
+      );
+    }
+    await _controller.setClearColor(_clearColorForScene(context));
+  }
+
+  Color _clearColorForScene(BuildContext context) =>
+      _sceneSettings.background.color ?? _themeBackground(context);
+
+  void _updateSceneSettings(
+    ViewerSceneSettings next, {
+    bool persist = true,
+  }) {
+    final ViewerSceneSettings previous = _sceneSettings;
+    final bool lightingChanged =
+        previous.lightPreset != next.lightPreset ||
+        previous.intensityMultiplier != next.intensityMultiplier ||
+        previous.environmentRotationDegrees !=
+            next.environmentRotationDegrees;
+    setState(() {
+      _sceneSettingsTouched = true;
+      _sceneSettings = next;
+    });
+    if (lightingChanged && _controller.hasViewer) {
+      unawaited(_applyLightingSettings());
+    }
+    if (persist) unawaited(_persistSceneSettings());
+  }
+
+  Future<void> _applyLightingSettings() async {
+    final bool applied = await _controller.setLighting(
+      preset: _sceneSettings.lightPreset.id,
+      intensityMultiplier: _sceneSettings.intensityMultiplier,
+      environmentRotationDegrees: _sceneSettings.environmentRotationDegrees,
+    );
+    if (!applied && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo aplicar la iluminación.',
+      );
+    }
+  }
+
+  Future<bool> _setVisualizationMode(ViewerVisualizationMode mode) async {
+    if (mode == _visualizationMode) return true;
+    final ViewerVisualizationMode previous = _visualizationMode;
+    setState(() => _visualizationMode = mode);
+    final bool applied = await _controller.setVisualMode(mode.id);
+    if (!mounted) return false;
+    if (!applied) {
+      setState(() => _visualizationMode = previous);
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar la visualización.',
+      );
+    }
+    return applied;
+  }
+
+  void _showLightingSheet() {
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (BuildContext context) => _LightingSheet(
+          settings: _sceneSettings,
+          onChanged: (
+            ViewerSceneSettings settings, {
+            required bool persist,
+          }) {
+            _updateSceneSettings(settings, persist: persist);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _showBackgroundSheet() {
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (BuildContext context) => _BackgroundSheet(
+          selected: _sceneSettings.background,
+          onSelected: (ViewerBackgroundChoice choice) {
+            _updateSceneSettings(
+              _sceneSettings.copyWith(background: choice),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _showVisualizationSheet() {
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (BuildContext context) => _VisualizationSheet(
+          selected: _visualizationMode,
+          onSelected: _setVisualizationMode,
+        ),
+      ),
+    );
   }
 
   void _retry() {
@@ -460,6 +618,34 @@ class _ViewerScreenState extends State<ViewerScreen>
         ],
       ),
       _ViewerMenuGroup(
+        id: 'scene',
+        label: 'Escena',
+        icon: Icons.tune_rounded,
+        actions: <_ViewerMenuAction>[
+          _ViewerMenuAction(
+            id: 'scene-light',
+            label: 'Luz',
+            icon: Icons.wb_sunny_outlined,
+            enabled: canProbe && _sceneSettingsLoaded,
+            onTap: _showLightingSheet,
+          ),
+          _ViewerMenuAction(
+            id: 'scene-background',
+            label: 'Fondo',
+            icon: Icons.palette_outlined,
+            enabled: canProbe && _sceneSettingsLoaded,
+            onTap: _showBackgroundSheet,
+          ),
+          _ViewerMenuAction(
+            id: 'scene-visualization',
+            label: 'Visualización',
+            icon: Icons.view_in_ar_outlined,
+            enabled: canRotate && _sceneSettingsLoaded,
+            onTap: _showVisualizationSheet,
+          ),
+        ],
+      ),
+      _ViewerMenuGroup(
         id: 'measure',
         label: 'Medir',
         icon: Icons.straighten_rounded,
@@ -588,7 +774,19 @@ class _ViewerScreenState extends State<ViewerScreen>
         body: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            Positioned.fill(child: _viewerLayer),
+            Positioned.fill(
+              child: FilamentView(
+                controller: _controller,
+                onCreated: _handleCreated,
+                onTap: _toggleControlsVisibility,
+                onGestureStart: _closeMenu,
+                onCameraMoved: _markViewFree,
+                onCameraReset: _markViewIsometric,
+                borderRadius: 0,
+                clearColor: _clearColorForScene(context),
+                backgroundColor: _sceneSettings.background.color,
+              ),
+            ),
             Positioned.fill(
               child: ListenableBuilder(
                 listenable: _controller,
@@ -621,6 +819,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                               ),
                               child: GlassPanel(
                                 blur: false,
+                                opacity: ViewerControlContrast.panelOpacity,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: AppSpacing.lg,
                                   vertical: AppSpacing.md,
@@ -737,6 +936,9 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                     onTap: _closeMenu,
                                                     child: GlassPanel(
                                                       blur: false,
+                                                      opacity:
+                                                          ViewerControlContrast
+                                                              .panelOpacity,
                                                       borderRadius:
                                                           AppRadius.pill,
                                                       padding:
@@ -929,6 +1131,7 @@ class _ErrorCard extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     return GlassPanel(
       blur: false,
+      opacity: ViewerControlContrast.panelOpacity,
       padding: const EdgeInsets.all(AppSpacing.xl),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1010,7 +1213,7 @@ class _CircleControl extends StatelessWidget {
       child: ExcludeSemantics(
         child: GlassPanel(
           blur: false,
-          opacity: isActive ? 0.88 : 0.72,
+          opacity: ViewerControlContrast.panelOpacity,
           padding: EdgeInsets.zero,
           borderRadius: AppRadius.pill,
           child: IconButton(
@@ -1055,7 +1258,7 @@ class _MeasurementPanel extends StatelessWidget {
       label: 'Dimensiones del modelo en ${unit.label}',
       child: GlassPanel(
         blur: false,
-        opacity: 0.88,
+        opacity: ViewerControlContrast.panelOpacity,
         borderRadius: AppRadius.md,
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.md,
@@ -1141,7 +1344,7 @@ class _ViewCycleButton extends StatelessWidget {
       child: ExcludeSemantics(
         child: GlassPanel(
           blur: false,
-          opacity: 0.84,
+          opacity: ViewerControlContrast.panelOpacity,
           borderRadius: AppRadius.pill,
           padding: EdgeInsets.zero,
           child: TextButton.icon(
@@ -1249,6 +1452,12 @@ class _SpeedDial extends StatelessWidget {
   }
 
   Widget _buildGroup(_ViewerMenuGroup group, int index) {
+    final double baseBottom = AppSpacing.lg + 56;
+    final double groupSpacing = groups.length < 2
+        ? 56
+        : ((availableHeight - baseBottom - 48) / (groups.length - 1))
+              .clamp(24.0, 56.0)
+              .toDouble();
     final double start = groups.length < 2
         ? 0
         : 0.18 * index / (groups.length - 1);
@@ -1259,7 +1468,7 @@ class _SpeedDial extends StatelessWidget {
     );
     return Positioned(
       left: AppSpacing.sm,
-      bottom: AppSpacing.lg + 56 + index * 56,
+      bottom: baseBottom + index * groupSpacing,
       child: AnimatedBuilder(
         key: ValueKey<String>(group.id),
         animation: menuAnimation,
@@ -1301,8 +1510,13 @@ class _SpeedDial extends StatelessWidget {
     if (group.actions.isEmpty) return const SizedBox.shrink();
     final int rows = (group.actions.length / 3).ceil();
     final double gridHeight = rows * 48 + (rows - 1) * AppSpacing.sm;
-    final double groupCenter =
-        AppSpacing.lg + 56 + groupIndex * 56 + 24;
+    final double baseBottom = AppSpacing.lg + 56;
+    final double groupSpacing = groups.length < 2
+        ? 56
+        : ((availableHeight - baseBottom - 48) / (groups.length - 1))
+              .clamp(24.0, 56.0)
+              .toDouble();
+    final double groupCenter = baseBottom + groupIndex * groupSpacing + 24;
     final double bottom = (groupCenter - gridHeight / 2)
         .clamp(0, math.max(0, availableHeight - gridHeight))
         .toDouble();
@@ -1365,7 +1579,7 @@ class _SpeedDial extends StatelessWidget {
                   child: ExcludeSemantics(
                     child: GlassPanel(
                       blur: false,
-                      opacity: action.isActive == true ? 0.9 : 0.72,
+                      opacity: ViewerControlContrast.panelOpacity,
                       padding: EdgeInsets.zero,
                       borderRadius: AppRadius.pill,
                       child: IconButton(
@@ -1585,7 +1799,7 @@ class _DiagnosticsPanel extends StatelessWidget {
 
     return GlassPanel(
       blur: false,
-      opacity: 0.82,
+      opacity: ViewerControlContrast.panelOpacity,
       padding: const EdgeInsets.all(AppSpacing.sm),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxHeight),
@@ -1692,6 +1906,319 @@ class _DiagnosticsPanel extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SceneSheetFrame extends StatelessWidget {
+  const _SceneSheetFrame({
+    required this.title,
+    required this.icon,
+    required this.child,
+  });
+
+  final String title;
+  final IconData icon;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.lg,
+              AppSpacing.xl,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(icon),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Cerrar',
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.md),
+                child,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LightingSheet extends StatefulWidget {
+  const _LightingSheet({required this.settings, required this.onChanged});
+
+  final ViewerSceneSettings settings;
+  final void Function(
+    ViewerSceneSettings settings, {
+    required bool persist,
+  }) onChanged;
+
+  @override
+  State<_LightingSheet> createState() => _LightingSheetState();
+}
+
+class _LightingSheetState extends State<_LightingSheet> {
+  late ViewerSceneSettings _settings = widget.settings;
+
+  void _update(ViewerSceneSettings next, {bool persist = true}) {
+    setState(() => _settings = next);
+    widget.onChanged(next, persist: persist);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SceneSheetFrame(
+      title: 'Luz',
+      icon: Icons.wb_sunny_outlined,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('Presets', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              for (final ViewerLightPreset preset in ViewerLightPreset.values)
+                ChoiceChip(
+                  label: Text(preset.label),
+                  selected: preset == _settings.lightPreset,
+                  onSelected: (bool selected) {
+                    if (selected) {
+                      _update(
+                        _settings.copyWith(
+                          lightPreset: preset,
+                          environmentRotationDegrees:
+                              preset.defaultRotationDegrees,
+                        ),
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Intensidad',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Text(
+                '${_settings.intensityMultiplier.toStringAsFixed(1)}×',
+                key: const ValueKey<String>('light-intensity-value'),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ],
+          ),
+          Slider(
+            min: 0.2,
+            max: 2,
+            divisions: 18,
+            value: _settings.intensityMultiplier,
+            label: '${_settings.intensityMultiplier.toStringAsFixed(1)}×',
+            onChanged: (double value) => _update(
+              _settings.copyWith(intensityMultiplier: value),
+              persist: false,
+            ),
+            onChangeEnd: (double _) =>
+                widget.onChanged(_settings, persist: true),
+          ),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Rotación del entorno',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Text(
+                '${_settings.environmentRotationDegrees.round()}°',
+                key: const ValueKey<String>('environment-rotation-value'),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ],
+          ),
+          Slider(
+            min: 0,
+            max: 360,
+            divisions: 36,
+            value: _settings.environmentRotationDegrees,
+            label: '${_settings.environmentRotationDegrees.round()}°',
+            onChanged: (double value) => _update(
+              _settings.copyWith(environmentRotationDegrees: value),
+              persist: false,
+            ),
+            onChangeEnd: (double _) =>
+                widget.onChanged(_settings, persist: true),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          OutlinedButton.icon(
+            onPressed: () => _update(
+              _settings.copyWith(
+                lightPreset: ViewerLightPreset.studio,
+                intensityMultiplier: 1,
+                environmentRotationDegrees: 0,
+              ),
+            ),
+            icon: const Icon(Icons.restart_alt_rounded),
+            label: const Text('Restablecer'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BackgroundSheet extends StatefulWidget {
+  const _BackgroundSheet({required this.selected, required this.onSelected});
+
+  final ViewerBackgroundChoice selected;
+  final ValueChanged<ViewerBackgroundChoice> onSelected;
+
+  @override
+  State<_BackgroundSheet> createState() => _BackgroundSheetState();
+}
+
+class _BackgroundSheetState extends State<_BackgroundSheet> {
+  late ViewerBackgroundChoice _selected = widget.selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SceneSheetFrame(
+      title: 'Fondo',
+      icon: Icons.palette_outlined,
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.sm,
+        children: <Widget>[
+          for (final ViewerBackgroundChoice choice
+              in ViewerBackgroundChoice.values)
+            ChoiceChip(
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  _BackgroundSwatch(choice: choice),
+                  const SizedBox(width: AppSpacing.xs),
+                  Text(choice.label),
+                ],
+              ),
+              selected: choice == _selected,
+              onSelected: (bool selected) {
+                if (!selected) return;
+                setState(() => _selected = choice);
+                widget.onSelected(choice);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BackgroundSwatch extends StatelessWidget {
+  const _BackgroundSwatch({required this.choice});
+
+  final ViewerBackgroundChoice choice;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color? color = choice.color;
+    return Container(
+      width: 18,
+      height: 18,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: color,
+        gradient: color == null
+            ? LinearGradient(
+                colors: (Theme.of(context).brightness == Brightness.dark
+                    ? AppColors.dark
+                    : AppColors.light).canvasGradient,
+              )
+            : null,
+        border: Border.all(
+          color: Theme.of(context).colorScheme.outline,
+          width: 0.7,
+        ),
+      ),
+    );
+  }
+}
+
+class _VisualizationSheet extends StatefulWidget {
+  const _VisualizationSheet({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final ViewerVisualizationMode selected;
+  final Future<bool> Function(ViewerVisualizationMode mode) onSelected;
+
+  @override
+  State<_VisualizationSheet> createState() => _VisualizationSheetState();
+}
+
+class _VisualizationSheetState extends State<_VisualizationSheet> {
+  late ViewerVisualizationMode _selected = widget.selected;
+  bool _changing = false;
+
+  Future<void> _select(ViewerVisualizationMode mode) async {
+    if (_changing || mode == _selected) return;
+    setState(() => _changing = true);
+    final bool applied = await widget.onSelected(mode);
+    if (!mounted) return;
+    setState(() {
+      _changing = false;
+      if (applied) _selected = mode;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SceneSheetFrame(
+      title: 'Visualización',
+      icon: Icons.view_in_ar_outlined,
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.sm,
+        children: <Widget>[
+          for (final ViewerVisualizationMode mode
+              in ViewerVisualizationMode.values)
+            ChoiceChip(
+              label: Text(mode.label),
+              selected: mode == _selected,
+              onSelected: _changing ? null : (_) => _select(mode),
+            ),
+        ],
       ),
     );
   }

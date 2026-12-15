@@ -208,6 +208,8 @@ class GlbVisorViewerPlugin :
             "setAutoRotate" -> setAutoRotate(call, result)
             "setClearColor" -> setClearColor(call, result)
             "setBackgroundMode" -> setBackgroundMode(call, result)
+            "setLighting" -> setLighting(call, result)
+            "setVisualMode" -> setVisualMode(call, result)
             "cameraGesture" -> cameraGesture(call, result)
             "cameraFling" -> cameraFling(call, result)
             "cameraTouchDown" -> cameraTouchDown(result)
@@ -485,6 +487,45 @@ class GlbVisorViewerPlugin :
         }
         val active = session ?: return notReady(result)
         active.setBackgroundMode(mode, result)
+    }
+
+    private fun setLighting(call: MethodCall, result: MethodChannel.Result) {
+        val presetValue = call.argument<Any?>("preset")
+        val presetId = ChannelArgs.text(presetValue)
+            ?: return invalid(result, "preset", "studio, soft, contrast o front", presetValue)
+        val preset = LightingPreset.fromChannelId(presetId)
+            ?: return invalid(result, "preset", "studio, soft, contrast o front", presetValue)
+
+        val multiplierValue = call.argument<Any?>("intensityMultiplier")
+        val multiplier = LightingSettings.intensityMultiplier(multiplierValue)
+            ?: return invalid(
+                result,
+                "intensityMultiplier",
+                "un Number finito entre 0.2 y 2.0",
+                multiplierValue,
+            )
+        val rotationValue = call.argument<Any?>("environmentRotationDegrees")
+        val rotation = LightingSettings.environmentRotation(rotationValue)
+            ?: return invalid(
+                result,
+                "environmentRotationDegrees",
+                "un Number finito entre 0 y 360",
+                rotationValue,
+            )
+
+        val active = session ?: return notReady(result)
+        active.setLighting(preset, multiplier, rotation, result)
+    }
+
+    private fun setVisualMode(call: MethodCall, result: MethodChannel.Result) {
+        val modeValue = call.argument<Any?>("mode")
+        val mode = ChannelArgs.text(modeValue)
+            ?: return invalid(result, "mode", "\"normal\" o \"clay\"", modeValue)
+        if (mode != "normal" && mode != "clay") {
+            return invalid(result, "mode", "\"normal\" o \"clay\"", modeValue)
+        }
+        val active = session ?: return notReady(result)
+        active.setVisualMode(mode, result)
     }
 
     private fun cameraGesture(call: MethodCall, result: MethodChannel.Result) {

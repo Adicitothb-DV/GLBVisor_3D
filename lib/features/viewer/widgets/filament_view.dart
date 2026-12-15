@@ -20,6 +20,8 @@ class FilamentView extends StatefulWidget {
     this.onCameraReset,
     this.borderRadius = AppRadius.md,
     this.msaaEnabled = true,
+    required this.clearColor,
+    this.backgroundColor,
   });
 
   final ViewerController controller;
@@ -36,6 +38,8 @@ class FilamentView extends StatefulWidget {
 
   /// Desactiva el MSAA 4x si una GPU concreta da problemas.
   final bool msaaEnabled;
+  final Color clearColor;
+  final Color? backgroundColor;
 
   @override
   State<FilamentView> createState() => _FilamentViewState();
@@ -47,19 +51,20 @@ class _FilamentViewState extends State<FilamentView> {
   Timer? _resizeTimer;
   int? _lastWidth;
   int? _lastHeight;
-  Color? _lastColor;
+  Color? _lastClearColor;
   bool _created = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
-    final Color color = palette.background;
-    if (_lastColor == color) return;
-    _lastColor = color;
-    if (_created) {
-      unawaited(widget.controller.setClearColor(color));
+    _updateClearColor(widget.clearColor);
+  }
+
+  @override
+  void didUpdateWidget(covariant FilamentView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clearColor != widget.clearColor) {
+      _updateClearColor(widget.clearColor);
     }
   }
 
@@ -80,11 +85,14 @@ class _FilamentViewState extends State<FilamentView> {
       borderRadius: radius,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: palette.canvasGradient,
-          ),
+          color: widget.backgroundColor,
+          gradient: widget.backgroundColor == null
+              ? LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: palette.canvasGradient,
+                )
+              : null,
         ),
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
@@ -150,7 +158,7 @@ class _FilamentViewState extends State<FilamentView> {
     await widget.controller.initialize(
       widthPx: width,
       heightPx: height,
-      clearColor: _lastColor ?? AppColors.light.background,
+      clearColor: _lastClearColor ?? widget.clearColor,
       backgroundMode: widget.controller.backgroundMode,
       msaa: widget.msaaEnabled,
     );
@@ -158,5 +166,11 @@ class _FilamentViewState extends State<FilamentView> {
     if (widget.controller.textureId != null) {
       widget.onCreated?.call();
     }
+  }
+
+  void _updateClearColor(Color color) {
+    if (_lastClearColor == color) return;
+    _lastClearColor = color;
+    if (_created) unawaited(widget.controller.setClearColor(color));
   }
 }
