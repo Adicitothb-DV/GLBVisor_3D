@@ -47,7 +47,6 @@ class ViewerScreen extends StatefulWidget {
 
 class _ViewerScreenState extends State<ViewerScreen>
     with TickerProviderStateMixin {
-  static const Color _magenta = Color(0xFFFF00FF);
   static const Duration _diagnosticsInterval = Duration(milliseconds: 800);
   static const Duration _animationInfoInterval = Duration(milliseconds: 50);
   static const Duration _controlsFadeDuration = Duration(milliseconds: 200);
@@ -931,65 +930,9 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
   }
 
-  void _paintMagenta() {
-    unawaited(_setSolidColor(_magenta));
-  }
-
-  void _paintTheme() {
-    unawaited(_setSolidColor(_themeBackground(context)));
-  }
-
-  Future<void> _setSolidColor(Color color) async {
-    if (await _controller.setBackgroundMode('solid')) {
-      await _controller.setClearColor(color);
-    }
-  }
-
-  void _toggleBackgroundMode() {
-    final String current =
-        _controller.diagnostics?.backgroundMode ?? _controller.backgroundMode;
-    unawaited(
-      _controller.setBackgroundMode(
-        current == 'transparent' ? 'solid' : 'transparent',
-      ),
-    );
-  }
-
   void _resetCamera() {
     _markViewIsometric();
     unawaited(_controller.resetCamera(animated: true));
-  }
-
-  void _reloadModel() {
-    unawaited(_controller.reload());
-  }
-
-  void _measurePixels() {
-    unawaited(_measurePixelsAndReport());
-  }
-
-  Future<void> _measurePixelsAndReport() async {
-    await _controller.measurePixels();
-    final String? message = _controller.probeMessage;
-    if (message != null && message != 'Midiendo píxeles…') {
-      _showProbeMessage(message);
-    }
-  }
-
-  void _toggleProbe(String probe) {
-    final String? previousMessage = _controller.probeMessage;
-    unawaited(_toggleProbeAndReport(probe, previousMessage));
-  }
-
-  Future<void> _toggleProbeAndReport(
-    String probe,
-    String? previousMessage,
-  ) async {
-    await _controller.toggleProbe(probe);
-    final String? message = _controller.probeMessage;
-    if (message != null && message != previousMessage) {
-      _showProbeMessage(message);
-    }
   }
 
   void _showProbeMessage(String message) {
@@ -997,23 +940,6 @@ class _ViewerScreenState extends State<ViewerScreen>
     ScaffoldMessenger.of(context)
       ..removeCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  void _switchTexture() {
-    unawaited(_switchTextureAndReport());
-  }
-
-  Future<void> _switchTextureAndReport() async {
-    final String current = _controller.diagnostics?.surfaceSource ?? '';
-    final String next = current == 'surfaceTexture'
-        ? 'producer'
-        : 'surfaceTexture';
-    final bool switched = await _controller.switchTextureSource(next);
-    if (!switched) {
-      _showProbeMessage(
-        _controller.probeMessage ?? 'No se pudo cambiar el origen de textura.',
-      );
-    }
   }
 
   static Color _themeBackground(BuildContext context) {
@@ -1027,10 +953,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     required bool canMeasure,
     required bool canPieces,
   }) {
-    final ViewerDiagnostics? data = _controller.diagnostics;
     final ViewerAnimationInfo? animation = _controller.animationInfo;
-    final String backgroundMode =
-        data?.backgroundMode ?? _controller.backgroundMode;
     return <_ViewerMenuGroup>[
       _ViewerMenuGroup(
         id: 'camera',
@@ -1146,37 +1069,6 @@ class _ViewerScreenState extends State<ViewerScreen>
           ],
         ),
       _ViewerMenuGroup(
-        id: 'view',
-        label: 'Vista',
-        icon: AppIcons.data(AppIconMeaning.views),
-        actions: <_ViewerMenuAction>[
-          for (final ViewerViewPreset preset in ViewerViewPreset.values)
-            _ViewerMenuAction(
-              id: 'view-${preset.channelId}',
-              label: preset.label,
-              icon: switch (preset) {
-                ViewerViewPreset.front =>
-                  AppIcons.data(AppIconMeaning.front),
-                ViewerViewPreset.right =>
-                  AppIcons.data(AppIconMeaning.right),
-                ViewerViewPreset.back =>
-                  AppIcons.data(AppIconMeaning.rear),
-                ViewerViewPreset.left =>
-                  AppIcons.data(AppIconMeaning.left),
-                ViewerViewPreset.above =>
-                  AppIcons.data(AppIconMeaning.top),
-                ViewerViewPreset.below =>
-                  AppIcons.data(AppIconMeaning.bottom),
-                ViewerViewPreset.isometric =>
-                  AppIcons.data(AppIconMeaning.isometric),
-              },
-              enabled: canRotate,
-              isActive: _viewState.current == preset,
-              onTap: () => _selectViewPreset(preset),
-            ),
-        ],
-      ),
-      _ViewerMenuGroup(
         id: 'info',
         label: 'Información',
         icon: AppIcons.data(AppIconMeaning.info),
@@ -1201,113 +1093,6 @@ class _ViewerScreenState extends State<ViewerScreen>
             icon: AppIcons.data(AppIconMeaning.screenshot),
             enabled: canRotate,
             onTap: _captureScreenshot,
-          ),
-        ],
-      ),
-      _ViewerMenuGroup(
-        id: 'developer',
-        label: 'Desarrollador',
-        icon: AppIcons.data(AppIconMeaning.developer),
-        actions: <_ViewerMenuAction>[
-          _ViewerMenuAction(
-            id: 'background',
-            label: backgroundMode == 'transparent'
-                ? 'Fondo sólido'
-                : 'Fondo transparente',
-            icon: AppIcons.data(
-              backgroundMode == 'transparent'
-                  ? AppIconMeaning.background
-                  : AppIconMeaning.transparentBackground,
-            ),
-            enabled: canProbe,
-            isActive: backgroundMode == 'transparent',
-            onTap: _toggleBackgroundMode,
-          ),
-          _ViewerMenuAction(
-            id: 'texture-b',
-            label: data?.surfaceSource == 'surfaceTexture'
-                ? 'Usar textura A'
-                : 'Usar textura B',
-            icon: AppIcons.data(
-              data?.surfaceSource == 'surfaceTexture'
-                  ? AppIconMeaning.textureA
-                  : AppIconMeaning.texture,
-            ),
-            enabled: canProbe,
-            isActive: data == null
-                ? null
-                : data.surfaceSource == 'surfaceTexture',
-            onTap: _switchTexture,
-          ),
-          _ViewerMenuAction(
-            id: 'reload',
-            label: 'Recargar modelo',
-            icon: AppIcons.data(AppIconMeaning.reload),
-            enabled: canProbe,
-            onTap: _reloadModel,
-          ),
-          _ViewerMenuAction(
-            id: 'measure-pixels',
-            label: 'Medir píxeles',
-            icon: AppIcons.data(AppIconMeaning.pixelGrid),
-            enabled: canProbe,
-            onTap: _measurePixels,
-          ),
-          _ViewerMenuAction(
-            id: 'magenta',
-            label: 'Fondo magenta',
-            icon: AppIcons.data(AppIconMeaning.magentaBackground),
-            enabled: canProbe,
-            onTap: _paintMagenta,
-          ),
-          _ViewerMenuAction(
-            id: 'theme-background',
-            label: 'Fondo tema',
-            icon: AppIcons.data(AppIconMeaning.themeBackground),
-            enabled: canProbe,
-            onTap: _paintTheme,
-          ),
-          _ViewerMenuAction(
-            id: 'culling',
-            label: data?.cullingDisabled == true
-                ? 'Activar culling'
-                : 'Desactivar culling',
-            icon: AppIcons.data(
-              data?.cullingDisabled == true
-                  ? AppIconMeaning.culling
-                  : AppIconMeaning.visible,
-            ),
-            enabled: canProbe,
-            isActive: data?.cullingDisabled,
-            onTap: () => _toggleProbe('culling'),
-          ),
-          _ViewerMenuAction(
-            id: 'sun',
-            label: data != null && data.sunIntensity > 80_000
-                ? 'Restablecer luz'
-                : 'Aumentar luz',
-            icon: AppIcons.data(
-              data != null && data.sunIntensity > 80_000
-                  ? AppIconMeaning.light
-                  : AppIconMeaning.sunBoost,
-            ),
-            enabled: canProbe,
-            isActive: data == null ? null : data.sunIntensity > 80_000,
-            onTap: () => _toggleProbe('sun'),
-          ),
-          _ViewerMenuAction(
-            id: 'ibl',
-            label: data != null && !data.iblEnabled
-                ? 'Activar IBL'
-                : 'Desactivar IBL',
-            icon: AppIcons.data(
-              data != null && !data.iblEnabled
-                  ? AppIconMeaning.light
-                  : AppIconMeaning.iblDisabled,
-            ),
-            enabled: canProbe,
-            isActive: data == null ? null : !data.iblEnabled,
-            onTap: () => _toggleProbe('ibl'),
           ),
         ],
       ),
@@ -1622,6 +1407,18 @@ class _ViewerScreenState extends State<ViewerScreen>
                       showMeasurementPanel ? AppSpacing.sm * 2 + 48 : 0;
                   final double menuBottomOffset =
                       animationBottomReserve + measurementBottomReserve;
+                  final double groupTop = math.min(
+                    AppSpacing.sm,
+                    math.max(0.0, constraints.maxHeight - 56),
+                  ).toDouble();
+                  final double groupBottom = math.min(
+                    menuBottomOffset + AppSpacing.lg + 56,
+                    math.max(0.0, constraints.maxHeight - groupTop - 56),
+                  ).toDouble();
+                  final double menuControlBottomOffset = math.min(
+                    AppSpacing.lg + menuBottomOffset,
+                    math.max(0.0, groupBottom - AppSpacing.sm - 48),
+                  ).toDouble();
                   final List<_ViewerMenuGroup> groups = _menuGroups(
                     canProbe: canProbe,
                     canRotate: canRotate,
@@ -2064,11 +1861,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                           if (canProbe && !_piecesPanelOpen)
                                             Positioned(
                                               right: AppSpacing.sm,
-                                              bottom:
-                                                  animationBottomReserve +
-                                                  (showMeasurementPanel
-                                                      ? measurementBottomReserve
-                                                      : AppSpacing.sm),
+                                              bottom: menuControlBottomOffset,
                                               child: _ViewCycleButton(
                                                 label: _viewState.label,
                                                 enabled: canRotate,
@@ -2101,6 +1894,8 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                       menuBottomOffset,
                                                 ).toDouble(),
                                                 bottomOffset: menuBottomOffset,
+                                                controlBottomOffset:
+                                                    menuControlBottomOffset,
                                                 palette: palette,
                                               ),
                                             ),
@@ -2692,6 +2487,7 @@ class _SpeedDial extends StatefulWidget {
     required this.onAction,
     required this.availableHeight,
     required this.bottomOffset,
+    required this.controlBottomOffset,
     required this.palette,
   });
 
@@ -2705,6 +2501,7 @@ class _SpeedDial extends StatefulWidget {
   final ValueChanged<_ViewerMenuAction> onAction;
   final double availableHeight;
   final double bottomOffset;
+  final double controlBottomOffset;
   final AppPalette palette;
 
   @override
@@ -2713,26 +2510,108 @@ class _SpeedDial extends StatefulWidget {
 
 class _SpeedDialState extends State<_SpeedDial> {
   final ScrollController _groupScrollController = ScrollController();
+  final GlobalKey _groupViewportKey = GlobalKey();
+  final GlobalKey _stackKey = GlobalKey();
+  final Map<String, GlobalKey> _groupTargetKeys = <String, GlobalKey>{};
+  final Map<String, LayerLink> _groupLinks = <String, LayerLink>{};
+  double _actionPanelHeight = 0;
+  double _actionTop = 0;
+  double _actionBottom = 0;
+  double _actionVerticalOffset = 0;
+  bool _positionUpdateScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _groupScrollController.addListener(_scheduleActionPositionUpdate);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SpeedDial oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeGroup != widget.activeGroup) {
+      _actionVerticalOffset = 0;
+      _scheduleActionPositionUpdate();
+    } else if (oldWidget.bottomOffset != widget.bottomOffset ||
+        oldWidget.availableHeight != widget.availableHeight) {
+      _scheduleActionPositionUpdate();
+    }
+  }
 
   @override
   void dispose() {
+    _groupScrollController.removeListener(_scheduleActionPositionUpdate);
     _groupScrollController.dispose();
     super.dispose();
+  }
+
+  LayerLink _linkFor(_ViewerMenuGroup group) =>
+      _groupLinks.putIfAbsent(group.id, () => LayerLink());
+
+  GlobalKey _targetKeyFor(_ViewerMenuGroup group) =>
+      _groupTargetKeys.putIfAbsent(group.id, () => GlobalKey());
+
+  void _selectGroup(String groupId) {
+    final bool closing = widget.activeGroup == groupId;
+    if (!closing) _actionVerticalOffset = 0;
+    widget.onSelectGroup(groupId);
+  }
+
+  void _scheduleActionPositionUpdate() {
+    if (_positionUpdateScheduled || widget.activeGroup == null) return;
+    _positionUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _positionUpdateScheduled = false;
+      if (!mounted || widget.activeGroup == null) return;
+      final BuildContext? targetContext =
+          _groupTargetKeys[widget.activeGroup]?.currentContext;
+      final BuildContext? stackContext = _stackKey.currentContext;
+      if (targetContext == null || stackContext == null) return;
+      final RenderObject? targetObject = targetContext.findRenderObject();
+      final RenderObject? stackObject = stackContext.findRenderObject();
+      if (targetObject is! RenderBox ||
+          stackObject is! RenderBox ||
+          !targetObject.hasSize ||
+          !stackObject.hasSize) {
+        return;
+      }
+      final Offset targetCenter = targetObject.localToGlobal(
+        targetObject.size.center(Offset.zero),
+      );
+      final double localCenterY = stackObject.globalToLocal(targetCenter).dy;
+      final double minCenter = _actionTop + _actionPanelHeight / 2;
+      final double maxCenter = _actionBottom - _actionPanelHeight / 2;
+      final double boundedCenter = localCenterY
+          .clamp(minCenter, math.max(minCenter, maxCenter))
+          .toDouble();
+      final double nextOffset = boundedCenter - localCenterY;
+      if ((_actionVerticalOffset - nextOffset).abs() > 0.1) {
+        setState(() => _actionVerticalOffset = nextOffset);
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
+        _actionTop = math
+            .min(AppSpacing.sm, constraints.maxHeight)
+            .toDouble();
+        _actionBottom = math.max(
+          _actionTop,
+          constraints.maxHeight - widget.bottomOffset - AppSpacing.sm,
+        ).toDouble();
         final double groupTop = math.min(
           AppSpacing.sm,
-          constraints.maxHeight,
-        );
+          math.max(0.0, constraints.maxHeight - 56),
+        ).toDouble();
         final double groupBottom = math.min(
           widget.bottomOffset + AppSpacing.lg + 56,
-          math.max(0.0, constraints.maxHeight - groupTop),
-        );
+          math.max(0.0, constraints.maxHeight - groupTop - 56),
+        ).toDouble();
         return Stack(
+          key: _stackKey,
           fit: StackFit.expand,
           clipBehavior: Clip.none,
           children: <Widget>[
@@ -2743,27 +2622,43 @@ class _SpeedDialState extends State<_SpeedDial> {
               width: 48,
               child: IgnorePointer(
                 ignoring: !widget.expanded,
-                child: ListView.builder(
-                  key: const ValueKey<String>('viewer-menu-groups'),
-                  controller: _groupScrollController,
-                  reverse: true,
-                  primary: false,
-                  padding: EdgeInsets.zero,
-                  physics: widget.expanded
-                      ? const ClampingScrollPhysics()
-                      : const NeverScrollableScrollPhysics(),
-                  itemCount: widget.groups.length,
-                  itemExtent: 56,
-                  itemBuilder: (BuildContext context, int index) =>
-                      _buildGroup(widget.groups[index], index),
+                child: KeyedSubtree(
+                  key: _groupViewportKey,
+                  child: ListView.builder(
+                    key: const ValueKey<String>('viewer-menu-groups'),
+                    controller: _groupScrollController,
+                    reverse: true,
+                    primary: false,
+                    padding: EdgeInsets.zero,
+                    physics: widget.expanded
+                        ? const ClampingScrollPhysics()
+                        : const NeverScrollableScrollPhysics(),
+                    itemCount: widget.groups.length,
+                    itemExtent: 56,
+                    itemBuilder: (BuildContext context, int index) {
+                      final _ViewerMenuGroup group = widget.groups[index];
+                      return _buildGroup(
+                        group,
+                        index,
+                        _linkFor(group),
+                        _targetKeyFor(group),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
             for (final _ViewerMenuGroup group in widget.groups)
-              if (widget.activeGroup == group.id) _buildActions(group),
+              if (widget.activeGroup == group.id)
+                _buildActions(
+                  group,
+                  _linkFor(group),
+                  constraints.maxWidth,
+                  constraints.maxHeight,
+                ),
             Positioned(
               left: AppSpacing.sm,
-              bottom: AppSpacing.lg + widget.bottomOffset,
+              bottom: widget.controlBottomOffset,
               child: _CircleControl(
                 tooltip: widget.expanded
                     ? 'Cerrar herramientas'
@@ -2783,7 +2678,12 @@ class _SpeedDialState extends State<_SpeedDial> {
     );
   }
 
-  Widget _buildGroup(_ViewerMenuGroup group, int index) {
+  Widget _buildGroup(
+    _ViewerMenuGroup group,
+    int index,
+    LayerLink link,
+    GlobalKey targetKey,
+  ) {
     final double start = widget.groups.length < 2
         ? 0
         : 0.18 * index / (widget.groups.length - 1);
@@ -2807,15 +2707,25 @@ class _SpeedDialState extends State<_SpeedDial> {
               offset: Offset(0, (1 - value) * 12),
               child: Transform.scale(
                 scale: 0.8 + (0.2 * value),
-                child: _CircleControl(
-                  tooltip: group.label,
-                  icon: group.icon,
-                  palette: widget.palette,
-                  isActive: widget.activeGroup == group.id,
-                  semanticValue: widget.activeGroup == group.id
-                      ? 'Abierto'
-                      : 'Cerrado',
-                  onPressed: () => widget.onSelectGroup(group.id),
+                child: Center(
+                  child: CompositedTransformTarget(
+                    key: targetKey,
+                    link: link,
+                    child: SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: _CircleControl(
+                        tooltip: group.label,
+                        icon: group.icon,
+                        palette: widget.palette,
+                        isActive: widget.activeGroup == group.id,
+                        semanticValue: widget.activeGroup == group.id
+                            ? 'Abierto'
+                            : 'Cerrado',
+                        onPressed: () => _selectGroup(group.id),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2825,43 +2735,67 @@ class _SpeedDialState extends State<_SpeedDial> {
     );
   }
 
-  Widget _buildActions(_ViewerMenuGroup group) {
+  Widget _buildActions(
+    _ViewerMenuGroup group,
+    LayerLink link,
+    double maxWidth,
+    double maxHeight,
+  ) {
     if (group.actions.isEmpty) return const SizedBox.shrink();
-    final int rows = (group.actions.length / 3).ceil();
+    final double availableWidth =
+        math.max(0.0, maxWidth - AppSpacing.sm * 3 - 48).toDouble();
+    final int availableColumns = math.max(
+      1,
+      ((availableWidth + AppSpacing.sm) / (48 + AppSpacing.sm)).floor(),
+    ).toInt();
+    final int columns = math.min(
+      group.actions.length,
+      math.min(3, availableColumns),
+    ).toInt();
+    final int rows = (group.actions.length / columns).ceil();
+    final double gridWidth = columns * 48 + (columns - 1) * AppSpacing.sm;
     final double gridHeight = rows * 48 + (rows - 1) * AppSpacing.sm;
-    final double visibleGridHeight = math.min(
-      gridHeight,
-      widget.availableHeight,
-    );
-    final double maxBottom = math.max(
-      0.0,
-      widget.availableHeight - visibleGridHeight,
-    );
-    final double bottom =
-        widget.bottomOffset +
-        ((widget.availableHeight - visibleGridHeight) / 2)
-            .clamp(0, maxBottom)
-            .toDouble();
+    final double availableActionHeight =
+        math.max(0.0, _actionBottom - _actionTop).toDouble();
+    final double visibleGridHeight =
+        math.min(gridHeight, availableActionHeight).toDouble();
+    _actionPanelHeight = maxHeight <= 0 ? 0 : visibleGridHeight;
+    _scheduleActionPositionUpdate();
 
-    return Positioned(
-      left: AppSpacing.sm + 56,
-      bottom: bottom,
-      child: SizedBox(
-        width: 3 * 48 + 2 * AppSpacing.sm,
-        height: visibleGridHeight,
-        child: GridView.count(
-          padding: EdgeInsets.zero,
-          primary: false,
-          physics: gridHeight > visibleGridHeight
-              ? const ClampingScrollPhysics()
-              : const NeverScrollableScrollPhysics(),
-          crossAxisCount: 3,
-          crossAxisSpacing: AppSpacing.sm,
-          mainAxisSpacing: AppSpacing.sm,
-          children: <Widget>[
-            for (int index = 0; index < group.actions.length; index++)
-              _buildAction(group.actions[index], index, group.actions.length),
-          ],
+    return Positioned.fill(
+      child: IgnorePointer(
+        ignoring: !widget.expanded,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: CompositedTransformFollower(
+            link: link,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.centerRight,
+            followerAnchor: Alignment.centerLeft,
+            offset: Offset(AppSpacing.sm, _actionVerticalOffset),
+            child: SizedBox(
+              width: gridWidth,
+              height: visibleGridHeight,
+              child: GridView.count(
+                padding: EdgeInsets.zero,
+                primary: false,
+                physics: gridHeight > visibleGridHeight
+                    ? const ClampingScrollPhysics()
+                    : const NeverScrollableScrollPhysics(),
+                crossAxisCount: columns,
+                crossAxisSpacing: AppSpacing.sm,
+                mainAxisSpacing: AppSpacing.sm,
+                children: <Widget>[
+                  for (int index = 0; index < group.actions.length; index++)
+                    _buildAction(
+                      group.actions[index],
+                      index,
+                      group.actions.length,
+                    ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

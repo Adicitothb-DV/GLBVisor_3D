@@ -16,6 +16,7 @@ Future<void> _pumpViewer(
   List<String>? calls,
   String? failingMethod,
   bool animatedModel = false,
+  bool piecesModel = false,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   tester.view.physicalSize = size;
@@ -111,6 +112,36 @@ Future<void> _pumpViewer(
         'loop': false,
       };
     }
+    if (call.method == 'listPieces') {
+      final List<Map<String, Object?>> pieces = <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'piece-1',
+          'name': 'Pieza 1',
+          'parentId': null,
+          'depth': 0,
+          'hasGeometry': true,
+          'visible': true,
+        },
+        if (piecesModel)
+          <String, Object?>{
+            'id': 'piece-2',
+            'name': 'Pieza 2',
+            'parentId': null,
+            'depth': 0,
+            'hasGeometry': true,
+            'visible': true,
+          },
+      ];
+      return <String, Object?>{
+        'pieces': pieces,
+        'pieceCount': pieces.length,
+        'visibleCount': pieces.length,
+        'isolationActive': false,
+        'cameraFocused': false,
+        'selectedPieceId': null,
+        'isolatedPieceId': null,
+      };
+    }
     return null;
   });
   addTearDown(() => messenger.setMockMethodCallHandler(_viewerChannel, null));
@@ -127,6 +158,26 @@ Future<void> _pumpViewer(
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 200));
   await tester.pump(const Duration(milliseconds: 250));
+}
+
+Future<void> _ensureMenuGroupVisible(
+  WidgetTester tester,
+  Finder group,
+) async {
+  final Finder groupList = find.byKey(
+    const ValueKey<String>('viewer-menu-groups'),
+  );
+  for (final double delta in <double>[144, -144]) {
+    for (int attempt = 0; attempt < 4; attempt++) {
+      if (group.evaluate().isNotEmpty) {
+        await tester.ensureVisible(group);
+        return;
+      }
+      await tester.drag(groupList, Offset(0, delta));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+  await tester.ensureVisible(group);
 }
 
 void main() {
@@ -213,7 +264,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('el menú abre por niveles y se cierra al tocar fuera', (
+  testWidgets('el menú cambia de grupo y se cierra al tocar fuera', (
     WidgetTester tester,
   ) async {
     await _pumpViewer(tester);
@@ -221,40 +272,167 @@ void main() {
     await tester.tap(find.byTooltip('Herramientas'));
     await tester.pump(const Duration(milliseconds: 260));
     expect(find.byTooltip('Cámara'), findsOneWidget);
-    expect(find.byTooltip('Desarrollador'), findsOneWidget);
+    expect(find.byTooltip('Vista'), findsNothing);
+    expect(find.byTooltip('Desarrollador'), findsNothing);
 
     await tester.tap(find.byTooltip('Cámara'));
     await tester.pump(const Duration(milliseconds: 420));
     expect(find.byTooltip('Reiniciar cámara'), findsOneWidget);
     expect(find.byTooltip('Auto-giro'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.tap(find.byTooltip('Escena'));
     await tester.pump(const Duration(milliseconds: 420));
     expect(find.byTooltip('Reiniciar cámara'), findsNothing);
-    expect(find.byTooltip('Fondo magenta'), findsOneWidget);
-    expect(find.byTooltip('Desactivar IBL'), findsOneWidget);
-    expect(
-      tester.getCenter(find.byTooltip('Fondo magenta')).dx,
-      greaterThan(tester.getCenter(find.byTooltip('Desarrollador')).dx),
-    );
+    expect(find.byTooltip('Luz'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.tap(find.byTooltip('Escena'));
     await tester.pump();
-    expect(find.byTooltip('Fondo magenta'), findsNothing);
+    expect(find.byTooltip('Luz'), findsNothing);
     expect(find.byTooltip('Cámara'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Desarrollador'));
-    await tester.pump(const Duration(milliseconds: 420));
     await tester.tap(find.byTooltip('Cerrar herramientas'));
     await tester.pump(const Duration(milliseconds: 240));
-    expect(find.byTooltip('Desarrollador'), findsNothing);
+    expect(find.byTooltip('Escena'), findsNothing);
 
     await tester.tap(find.byTooltip('Herramientas'));
     await tester.pump(const Duration(milliseconds: 240));
     await tester.tapAt(const Offset(300, 450));
     await tester.pump(const Duration(milliseconds: 240));
     expect(find.byTooltip('Cámara'), findsNothing);
-    expect(find.byTooltip('Desarrollador'), findsNothing);
+    expect(find.byTooltip('Escena'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (String viewportLabel, Size size) in <(String, Size)>[
+    ('320x568', const Size(320, 568)),
+    ('412x915', const Size(412, 915)),
+    ('apaisado', const Size(915, 412)),
+  ]) {
+    testWidgets(
+      'cada grupo ancla sus acciones y respeta los insets en $viewportLabel',
+      (WidgetTester tester) async {
+        await _pumpViewer(
+          tester,
+          size: size,
+          textScale: 1.3,
+          animatedModel: true,
+          piecesModel: true,
+        );
+
+        const Map<String, List<String>> groupActions = <String, List<String>>{
+          'Cámara': <String>['Reiniciar cámara', 'Auto-giro'],
+          'Animación': <String>['Reproducir', 'Reiniciar'],
+          'Escena': <String>['Luz', 'Fondo', 'Visualización'],
+          'Medir': <String>['Mostrar caja'],
+          'Piezas': <String>['Abrir piezas'],
+          'Información': <String>['Datos del modelo'],
+          'Captura': <String>['Captura'],
+        };
+        final double horizontalInset = size.width > size.height ? 48 : 0;
+        const double verticalInset = 48;
+        double? firstCircleY;
+
+        await tester.tap(find.byTooltip('Herramientas'));
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(find.byTooltip('Vista'), findsNothing);
+        expect(find.byTooltip('Desarrollador'), findsNothing);
+
+        for (final MapEntry<String, List<String>> entry
+            in groupActions.entries) {
+          final Finder group = find.byTooltip(entry.key).first;
+          await _ensureMenuGroupVisible(tester, group);
+          await tester.tap(group);
+          await tester.pump(const Duration(milliseconds: 500));
+
+          final Rect groupRect = tester.getRect(
+            find.byTooltip(entry.key).first,
+          );
+          if (entry.key == 'Cámara') firstCircleY = groupRect.center.dy;
+          if (viewportLabel == '412x915' && entry.key == 'Captura') {
+            expect((groupRect.center.dy - firstCircleY!).abs(), greaterThan(100));
+          }
+          final List<Rect> actionRects = <Rect>[
+            for (final String action in entry.value)
+              tester.getRect(find.byTooltip(action).last),
+          ];
+          double firstTop = actionRects.first.top;
+          double lastBottom = actionRects.first.bottom;
+          for (final Rect rect in actionRects) {
+            firstTop = rect.top < firstTop ? rect.top : firstTop;
+            lastBottom = rect.bottom > lastBottom ? rect.bottom : lastBottom;
+            expect(rect.left, greaterThanOrEqualTo(horizontalInset - 0.5));
+            expect(
+              rect.right,
+              lessThanOrEqualTo(size.width - horizontalInset + 0.5),
+            );
+            expect(rect.top, greaterThanOrEqualTo(verticalInset - 0.5));
+            expect(
+              rect.bottom,
+              lessThanOrEqualTo(size.height - verticalInset + 0.5),
+            );
+          }
+          expect(
+            ((firstTop + lastBottom) / 2 - groupRect.center.dy).abs(),
+            lessThanOrEqualTo(1),
+            reason: 'Las acciones de ${entry.key} deben seguir su círculo.',
+          );
+        }
+
+        await tester.tap(find.byTooltip('Cerrar herramientas'));
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.byTooltip('Captura'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('la fila de acciones sigue al grupo durante el scroll', (
+    WidgetTester tester,
+  ) async {
+    await _pumpViewer(
+      tester,
+      size: const Size(915, 412),
+      animatedModel: true,
+      piecesModel: true,
+    );
+
+    await tester.tap(find.byTooltip('Herramientas'));
+    await tester.pump(const Duration(milliseconds: 260));
+    final Finder piecesGroup = find.byTooltip('Piezas').first;
+    final Finder groupList = find.byKey(
+      const ValueKey<String>('viewer-menu-groups'),
+    );
+    await _ensureMenuGroupVisible(tester, piecesGroup);
+    await Scrollable.ensureVisible(
+      tester.element(piecesGroup),
+      alignment: 0.5,
+    );
+    await tester.pump();
+    await tester.tap(piecesGroup);
+    await tester.pump(const Duration(milliseconds: 500));
+    final double initialGroupY = tester.getCenter(piecesGroup).dy;
+    final double initialActionY = tester
+        .getCenter(find.byTooltip('Abrir piezas'))
+        .dy;
+
+    await tester.drag(groupList, const Offset(0, -24));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    double movedGroupY = tester.getCenter(piecesGroup).dy;
+    double movedActionY = tester
+        .getCenter(find.byTooltip('Abrir piezas'))
+        .dy;
+    if ((movedGroupY - initialGroupY).abs() <= 1) {
+      await tester.drag(groupList, const Offset(0, 24));
+      await tester.pump(const Duration(milliseconds: 250));
+      movedGroupY = tester.getCenter(piecesGroup).dy;
+      movedActionY = tester.getCenter(find.byTooltip('Abrir piezas')).dy;
+    }
+    expect((movedGroupY - initialGroupY).abs(), greaterThan(1));
+    expect(
+      (movedActionY - initialActionY - (movedGroupY - initialGroupY)).abs(),
+      lessThanOrEqualTo(1),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -476,27 +654,16 @@ void main() {
     expect(calls, isNot(contains('resetCamera')));
   });
 
-  testWidgets('los fallos de herramientas aparecen en pantalla', (
+  testWidgets('los fallos de la caja aparecen en pantalla', (
     WidgetTester tester,
   ) async {
-    await _pumpViewer(tester, failingMethod: 'measurePixels');
+    await _pumpViewer(tester, failingMethod: 'setBoundsVisible');
 
     await tester.tap(find.byTooltip('Herramientas'));
     await tester.pump(const Duration(milliseconds: 240));
-    for (int attempt = 0;
-        attempt < 4 &&
-            find.byTooltip('Desarrollador').evaluate().isEmpty;
-        attempt++) {
-      await tester.drag(
-        find.byKey(const ValueKey<String>('viewer-menu-groups')),
-        Offset(0, attempt < 2 ? 180 : -180),
-      );
-      await tester.pump();
-    }
-    await tester.ensureVisible(find.byTooltip('Desarrollador'));
-    await tester.tap(find.byTooltip('Desarrollador'));
+    await tester.tap(find.byTooltip('Medir'));
     await tester.pump(const Duration(milliseconds: 420));
-    await tester.tap(find.byTooltip('Medir píxeles'));
+    await tester.tap(find.byTooltip('Mostrar caja'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
@@ -527,6 +694,14 @@ void main() {
 
     expect(find.textContaining('1.65'), findsOneWidget);
     expect(find.byTooltip('Ocultar caja'), findsOneWidget);
+    expect(
+      (tester
+                  .getCenter(find.bySemanticsLabel('Vista actual: Isométrica'))
+                  .dy -
+              tester.getCenter(find.byTooltip('Herramientas')).dy)
+          .abs(),
+      lessThanOrEqualTo(1),
+    );
     final Icon visibleBoundsIcon = tester.widget<Icon>(
       find
           .descendant(
@@ -591,7 +766,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Herramientas'));
       await tester.pump(const Duration(milliseconds: 240));
-      await tester.tap(find.byTooltip('Desarrollador'));
+      await tester.tap(find.byTooltip('Cámara'));
       await tester.pump(const Duration(milliseconds: 240));
       expect(tester.takeException(), isNull);
 
