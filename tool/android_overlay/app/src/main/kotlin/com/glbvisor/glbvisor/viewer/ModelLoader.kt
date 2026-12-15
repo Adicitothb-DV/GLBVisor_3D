@@ -64,6 +64,8 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     private var loading = false
     private var stats = ModelStats()
     private var clayMaterialBindings: List<ClayMaterialBinding>? = null
+    private var pieces: PieceModel? = null
+    private var pieceLoadId = 0L
 
     val isLoading: Boolean
         get() = loading
@@ -79,6 +81,9 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
 
     val modelAnimator: Animator?
         get() = animator
+
+    val pieceModel: PieceModel?
+        get() = pieces
 
     /**
      * Crea el asset y arranca la carga asincrona de buffers y texturas.
@@ -183,6 +188,7 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
             renderables = current.renderableEntities.size,
             sceneEntities = scene.entityCount,
         )
+        buildPieces(current)
         normalize(current)
         describeRenderables(current)
         return true
@@ -326,6 +332,7 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
     fun destroyCurrent() {
         animator = null
         animations = emptyList()
+        pieces = null
         val current = asset ?: return
         restoreClayMaterials()
         if (loading) {
@@ -408,6 +415,48 @@ internal class ModelLoader(private val engine: Engine, private val scene: Scene)
             )
         }
         return ModelBounds.union(nodeBounds)
+    }
+
+    private fun buildPieces(current: FilamentAsset) {
+        val transforms = engine.transformManager
+        val renderables = engine.renderableManager
+        val geometryEntities = current.renderableEntities.toSet()
+        val inputs = current.entities.map { entity ->
+            val transformInstance = transforms.getInstance(entity)
+            val parent = if (transformInstance == 0) {
+                0
+            } else {
+                transforms.getParent(transformInstance)
+            }
+            val bounds = if (entity in geometryEntities && transformInstance != 0 &&
+                renderables.hasComponent(entity)
+            ) {
+                val renderable = renderables.getInstance(entity)
+                if (renderable == 0) {
+                    null
+                } else {
+                    val box = renderables.getAxisAlignedBoundingBox(renderable)
+                    ModelBounds.transform(
+                        min = box.getMin(FloatArray(3)),
+                        max = box.getMax(FloatArray(3)),
+                        worldTransform = transforms.getWorldTransform(
+                            transformInstance,
+                            FloatArray(16),
+                        ),
+                    )
+                }
+            } else {
+                null
+            }
+            PieceInput(
+                entity = entity,
+                parentEntity = parent,
+                name = current.getName(entity),
+                hasGeometry = entity in geometryEntities,
+                bounds = bounds,
+            )
+        }
+        pieces = PieceModel.build(++pieceLoadId, inputs)
     }
 
     private companion object {

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'picked_file.dart';
 import 'viewer_animation.dart';
 import 'model_info.dart';
+import 'piece_info.dart';
 
 /// Codigos de error que envia el lado nativo. Deben coincidir con
 /// `ViewerErrorCodes.kt`.
@@ -15,6 +16,7 @@ abstract final class ViewerErrorCodes {
   static const String engineError = 'engine_error';
   static const String loadCancelled = 'load_cancelled';
   static const String invalidArgs = 'invalid_args';
+  static const String pieceFailed = 'piece_failed';
 
   // Validacion del contenedor GLB y lectura del archivo.
   static const String notGlb = 'not_glb';
@@ -603,6 +605,88 @@ class FilamentChannel {
       'setViewPreset',
       <String, Object?>{'preset': preset},
     );
+  }
+
+  Future<PieceSnapshot> listPieces() => _pieceSnapshot('listPieces');
+
+  Future<String?> pickPiece({required int x, required int y}) async {
+    final Object? raw = await _invokeRaw(
+      'pickPiece',
+      <String, Object?>{'x': x, 'y': y},
+    );
+    if (raw == null) return null;
+    if (raw is String) return raw;
+    throw const FilamentException(
+      ViewerErrorCodes.pieceFailed,
+      'La respuesta de selección de pieza no es válida.',
+    );
+  }
+
+  Future<PieceSnapshot> selectPiece(String? id) =>
+      _pieceSnapshot('selectPiece', <String, Object?>{'id': id});
+
+  Future<PieceSnapshot> setPieceVisible({
+    required String id,
+    required bool visible,
+  }) {
+    return _pieceSnapshot('setPieceVisible', <String, Object?>{
+      'id': id,
+      'visible': visible,
+    });
+  }
+
+  Future<PieceSnapshot> isolatePiece(String id) =>
+      _pieceSnapshot('isolatePiece', <String, Object?>{'id': id});
+
+  Future<PieceSnapshot> clearIsolation() => _pieceSnapshot('clearIsolation');
+
+  Future<PieceSnapshot> focusPiece(String id) =>
+      _pieceSnapshot('focusPiece', <String, Object?>{'id': id});
+
+  Future<PieceSnapshot> restoreCamera() => _pieceSnapshot('restoreCamera');
+
+  Future<PieceInfo> getPieceInfo(String id) async {
+    final Object? raw = await _invokeRaw(
+      'getPieceInfo',
+      <String, Object?>{'id': id},
+    );
+    if (raw is! Map) {
+      throw const FilamentException(
+        ViewerErrorCodes.pieceFailed,
+        'El visor no devolvió información válida de la pieza.',
+      );
+    }
+    try {
+      return PieceInfo.fromMap(Map<Object?, Object?>.from(raw));
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.pieceFailed,
+        'La información de la pieza no es válida: ${error.message}',
+      );
+    }
+  }
+
+  Future<PieceSnapshot> resetPieces() => _pieceSnapshot('resetPieces');
+
+  Future<PieceSnapshot> _pieceSnapshot(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    final Object? raw = await _invokeRaw(method, arguments);
+    if (raw is! Map) {
+      throw const FilamentException(
+        ViewerErrorCodes.pieceFailed,
+        'El visor no devolvió un estado de piezas válido.',
+      );
+    }
+    try {
+      return PieceSnapshot.fromMap(Map<Object?, Object?>.from(raw));
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.pieceFailed,
+        'El estado de piezas no es válido: ${error.message}',
+      );
+    }
   }
 
   /// Cambia el origen de la superficie nativa y devuelve el nuevo textureId.

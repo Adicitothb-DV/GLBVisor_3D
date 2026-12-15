@@ -11,6 +11,7 @@ internal object ViewerErrorCodes {
     const val ENGINE_ERROR = "engine_error"
     const val LOAD_CANCELLED = "load_cancelled"
     const val INVALID_ARGS = "invalid_args"
+    const val PIECE_FAILED = "piece_failed"
 
     // Validacion del contenedor GLB y lectura del archivo.
     const val NOT_GLB = "not_glb"

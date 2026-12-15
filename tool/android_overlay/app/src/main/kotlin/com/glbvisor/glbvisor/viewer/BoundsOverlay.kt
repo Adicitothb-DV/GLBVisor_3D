@@ -14,6 +14,7 @@ internal class BoundsOverlay(
     private val engine: Engine,
     private val scene: Scene,
     private val assets: FlutterAssets,
+    private val accentColor: FloatArray? = null,
 ) {
     companion object {
         private const val MATERIAL_ASSET = "assets/materials/axis_bounds.filamat"
@@ -22,6 +23,9 @@ internal class BoundsOverlay(
         private const val VERTEX_STRIDE = COMPONENTS_PER_VERTEX * FLOAT_BYTES
         private const val COLOR_OFFSET = 3 * FLOAT_BYTES
         private const val ALPHA = 0.85f
+        private val RED = floatArrayOf(0.95f, 0.28f, 0.28f)
+        private val GREEN = floatArrayOf(0.32f, 0.86f, 0.42f)
+        private val BLUE = floatArrayOf(0.32f, 0.56f, 0.96f)
     }
 
     private var material: Material? = null
@@ -94,10 +98,10 @@ internal class BoundsOverlay(
         var vertexIndex = 0
 
         for (edge in edges) {
-            val color = when (edge.axis) {
-                BoundsAxis.X -> floatArrayOf(0.95f, 0.28f, 0.28f)
-                BoundsAxis.Y -> floatArrayOf(0.32f, 0.86f, 0.42f)
-                BoundsAxis.Z -> floatArrayOf(0.32f, 0.56f, 0.96f)
+            val color = accentColor ?: when (edge.axis) {
+                BoundsAxis.X -> RED
+                BoundsAxis.Y -> GREEN
+                BoundsAxis.Z -> BLUE
             }
             for (point in listOf(edge.start, edge.end)) {
                 vertices[vertexOffset++] = point.x
@@ -173,4 +177,5 @@ internal class BoundsOverlay(
         indexBuffer?.let(engine::destroy)
         indexBuffer = null
     }
+
 }

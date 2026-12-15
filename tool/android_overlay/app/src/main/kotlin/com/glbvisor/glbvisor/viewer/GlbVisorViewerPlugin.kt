@@ -237,6 +237,16 @@ class GlbVisorViewerPlugin :
             "resetCamera" -> resetCamera(call, result)
             "setBoundsVisible" -> setBoundsVisible(call, result)
             "setViewPreset" -> setViewPreset(call, result)
+            "listPieces" -> listPieces(result)
+            "pickPiece" -> pickPiece(call, result)
+            "selectPiece" -> selectPiece(call, result)
+            "setPieceVisible" -> setPieceVisible(call, result)
+            "isolatePiece" -> isolatePiece(call, result)
+            "clearIsolation" -> clearIsolation(result)
+            "focusPiece" -> focusPiece(call, result)
+            "restoreCamera" -> restoreCamera(result)
+            "getPieceInfo" -> getPieceInfo(call, result)
+            "resetPieces" -> resetPieces(result)
             "setTextureSource" -> setTextureSource(call, result)
             "measurePixels" -> measurePixels(result)
             "probeToggle" -> probeToggle(call, result)
@@ -772,6 +782,84 @@ class GlbVisorViewerPlugin :
             )
         val active = session ?: return notReady(result)
         active.setViewPreset(preset, result)
+    }
+
+    private fun listPieces(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.listPieces(result)
+    }
+
+    private fun pickPiece(call: MethodCall, result: MethodChannel.Result) {
+        val xValue = call.argument<Any?>("x")
+        val x = ChannelArgs.pixelCoordinate(xValue)
+            ?: return invalid(result, "x", "un entero entre 0 y ${ChannelArgs.MAX_PIXELS - 1}", xValue)
+        val yValue = call.argument<Any?>("y")
+        val y = ChannelArgs.pixelCoordinate(yValue)
+            ?: return invalid(result, "y", "un entero entre 0 y ${ChannelArgs.MAX_PIXELS - 1}", yValue)
+        val active = session ?: return notReady(result)
+        active.pickPiece(x, y, result)
+    }
+
+    private fun selectPiece(call: MethodCall, result: MethodChannel.Result) {
+        val idValue = call.argument<Any?>("id")
+        val id = if (idValue == null) {
+            null
+        } else {
+            ChannelArgs.text(idValue)
+                ?: return invalid(result, "id", "un String no vacío o null", idValue)
+        }
+        val active = session ?: return notReady(result)
+        active.selectPiece(id, result)
+    }
+
+    private fun setPieceVisible(call: MethodCall, result: MethodChannel.Result) {
+        val idValue = call.argument<Any?>("id")
+        val id = ChannelArgs.text(idValue)
+            ?: return invalid(result, "id", "un String no vacío", idValue)
+        val visibleValue = call.argument<Any?>("visible")
+        val visible = ChannelArgs.flag(visibleValue)
+            ?: return invalid(result, "visible", "true o false", visibleValue)
+        val active = session ?: return notReady(result)
+        active.setPieceVisible(id, visible, result)
+    }
+
+    private fun isolatePiece(call: MethodCall, result: MethodChannel.Result) {
+        val idValue = call.argument<Any?>("id")
+        val id = ChannelArgs.text(idValue)
+            ?: return invalid(result, "id", "un String no vacío", idValue)
+        val active = session ?: return notReady(result)
+        active.isolatePiece(id, result)
+    }
+
+    private fun clearIsolation(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.clearIsolation(result)
+    }
+
+    private fun focusPiece(call: MethodCall, result: MethodChannel.Result) {
+        val idValue = call.argument<Any?>("id")
+        val id = ChannelArgs.text(idValue)
+            ?: return invalid(result, "id", "un String no vacío", idValue)
+        val active = session ?: return notReady(result)
+        active.focusPiece(id, result)
+    }
+
+    private fun restoreCamera(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.restoreCamera(result)
+    }
+
+    private fun getPieceInfo(call: MethodCall, result: MethodChannel.Result) {
+        val idValue = call.argument<Any?>("id")
+        val id = ChannelArgs.text(idValue)
+            ?: return invalid(result, "id", "un String no vacío", idValue)
+        val active = session ?: return notReady(result)
+        active.getPieceInfo(id, result)
+    }
+
+    private fun resetPieces(result: MethodChannel.Result) {
+        val active = session ?: return notReady(result)
+        active.resetPieces(result)
     }
 
     private fun cameraNumber(
