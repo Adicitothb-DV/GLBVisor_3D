@@ -890,6 +890,7 @@ internal class ViewerSession(
                                     "height" to captured.height,
                                     "rgba" to captured.rgba,
                                     "modelPixelCount" to captured.modelPixelCount,
+                                    "capturedFromSurface" to captured.capturedFromSurface,
                                 ),
                             )
                         }

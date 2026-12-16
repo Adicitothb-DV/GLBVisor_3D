@@ -353,12 +353,14 @@ class CapturedFrame {
     required this.height,
     required this.rgba,
     required this.modelPixelCount,
+    this.capturedFromSurface = false,
   });
 
   final int width;
   final int height;
   final Uint8List rgba;
   final int modelPixelCount;
+  final bool capturedFromSurface;
 }
 
 class ScreenshotReceipt {
@@ -458,6 +460,7 @@ class FilamentChannel {
       height: height,
       rgba: rgba,
       modelPixelCount: (raw['modelPixelCount']! as num).toInt(),
+      capturedFromSurface: raw['capturedFromSurface'] == true,
     );
   }
 

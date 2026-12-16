@@ -133,6 +133,21 @@ void main() {
       ),
       isFalse,
     );
+    expect(
+      captureContainsModelPixels(
+        flutterRgba: flutter,
+        flutterWidth: 8,
+        flutterHeight: 8,
+        nativeFrame: CapturedFrame(
+          width: 8,
+          height: 8,
+          rgba: native,
+          modelPixelCount: 16,
+          capturedFromSurface: true,
+        ),
+      ),
+      isFalse,
+    );
 
     final Uint8List nativeTwoPixels = Uint8List.fromList(<int>[
       255, 0, 0, 255,

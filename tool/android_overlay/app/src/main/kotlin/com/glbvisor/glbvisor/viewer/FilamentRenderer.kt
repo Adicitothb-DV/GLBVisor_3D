@@ -1,12 +1,14 @@
 package com.glbvisor.glbvisor.viewer
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.Choreographer
+import android.view.PixelCopy
 import android.view.Surface
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.Engine
@@ -23,6 +25,7 @@ import com.google.android.filament.utils.KTX1Loader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.cos
 import kotlin.math.ceil
@@ -41,6 +44,20 @@ internal data class CapturedPixels(
     val height: Int,
     val rgba: ByteArray,
     val modelPixelCount: Int,
+    val capturedFromSurface: Boolean = false,
+)
+
+private data class SurfaceCaptureSnapshot(
+    val surface: Surface?,
+    val widthPx: Int,
+    val heightPx: Int,
+    val backgroundRgb: IntArray,
+)
+
+private data class DeferredSurfaceFallback(
+    val callback: (CapturedPixels?, Throwable?) -> Unit,
+    val error: Throwable,
+    val snapshot: SurfaceCaptureSnapshot,
 )
 
 /**
@@ -1012,6 +1029,7 @@ internal class FilamentRenderer(
     }
 
     private fun draw(swapChain: SwapChain, frameTimeNanos: Long): Boolean {
+        val fullQualityCaptureFrame = captureFullQuality
         val started = try {
             renderer.beginFrame(swapChain, frameTimeNanos)
         } catch (error: Throwable) {
@@ -1022,6 +1040,12 @@ internal class FilamentRenderer(
         }
         if (!started) {
             beginFrameFalse++
+            capturePending?.let { callback ->
+                capturePending = null
+                captureFullQuality = false
+                applyQuality(System.nanoTime())
+                callback(null, IllegalStateException("Filament no pudo iniciar el frame de captura."))
+            }
             if (activeBackgroundMode == ViewerBackground.TRANSPARENT) {
                 transparentBeginFrameFailures++
                 if (transparentBeginFrameFailures >= 3) {
@@ -1035,6 +1059,7 @@ internal class FilamentRenderer(
         }
         transparentBeginFrameFailures = 0
         beginFrameTrue++
+        var deferredSurfaceFallback: DeferredSurfaceFallback? = null
         try {
             renderer.render(view)
             if (backgroundCheckPending) {
@@ -1048,16 +1073,39 @@ internal class FilamentRenderer(
             }
             capturePending?.let { callback ->
                 capturePending = null
+                val completed = AtomicBoolean(false)
+                val completeOnce: (CapturedPixels?, Throwable?) -> Unit = { pixels, error ->
+                    if (completed.compareAndSet(false, true)) callback(pixels, error)
+                }
+                val viewport = view.viewport
+                val surfaceSnapshot = SurfaceCaptureSnapshot(
+                    surface = activeSurface,
+                    widthPx = viewport.width.takeIf { it > 0 } ?: width,
+                    heightPx = viewport.height.takeIf { it > 0 } ?: height,
+                    backgroundRgb = clearRgb.copyOf(),
+                )
                 try {
-                    readCurrentPixels(callback)
+                    readCurrentPixels { pixels, error ->
+                        if (pixels != null) {
+                            completeOnce(pixels, null)
+                        } else {
+                            captureSurfacePixels(completeOnce, error, surfaceSnapshot)
+                        }
+                    }
                 } catch (error: Throwable) {
-                    callback(null, error)
-                } finally {
-                    captureFullQuality = false
-                    applyQuality(System.nanoTime())
+                    deferredSurfaceFallback = DeferredSurfaceFallback(
+                        callback = completeOnce,
+                        error = error,
+                        snapshot = surfaceSnapshot,
+                    )
                 }
             }
         } catch (error: Throwable) {
+            capturePending?.let { callback ->
+                capturePending = null
+                callback(null, error)
+            }
+            lastError = "Captura: ${error.javaClass.simpleName}: ${error.message ?: "sin mensaje"}"
             Log.w(TAG, "render fallo", error)
         } finally {
             try {
@@ -1066,6 +1114,13 @@ internal class FilamentRenderer(
             } catch (error: Throwable) {
                 Log.w(TAG, "endFrame fallo", error)
             }
+            if (fullQualityCaptureFrame) {
+                captureFullQuality = false
+                applyQuality(System.nanoTime())
+            }
+        }
+        deferredSurfaceFallback?.let { fallback ->
+            captureSurfacePixels(fallback.callback, fallback.error, fallback.snapshot)
         }
         return true
     }
@@ -1124,9 +1179,6 @@ internal class FilamentRenderer(
         }
         val buffer = ByteBuffer.allocateDirect(byteCount.toInt()).order(ByteOrder.nativeOrder())
         val background = clearRgb.copyOf()
-        check(captureCompletion.compareAndSet(null, callback)) {
-            "Ya hay una captura de píxeles pendiente."
-        }
         val descriptor = PixelBufferDescriptor(
             buffer,
             Texture.Format.RGBA,
@@ -1161,11 +1213,136 @@ internal class FilamentRenderer(
                 }
             },
         )
+        check(captureCompletion.compareAndSet(null, callback)) {
+            "Ya hay una captura de píxeles pendiente."
+        }
         try {
             renderer.readPixels(0, 0, pixelWidth, pixelHeight, descriptor)
         } catch (error: Throwable) {
-            captureCompletion.getAndSet(null)?.invoke(null, error)
+            captureCompletion.compareAndSet(callback, null)
             throw error
+        }
+    }
+
+    private fun captureSurfacePixels(
+        callback: (CapturedPixels?, Throwable?) -> Unit,
+        readPixelsError: Throwable?,
+        snapshot: SurfaceCaptureSnapshot,
+    ) {
+        val source = snapshot.surface
+        if (source == null) {
+            callback(
+                null,
+                IllegalStateException(
+                    "readPixels falló y la Surface de Filament ya no está disponible.",
+                    readPixelsError,
+                ),
+            )
+            return
+        }
+        val pixelWidth = snapshot.widthPx
+        val pixelHeight = snapshot.heightPx
+        val byteCount = pixelWidth.toLong() * pixelHeight.toLong() * 4L
+        if (pixelWidth <= 0 || pixelHeight <= 0 || byteCount > MAX_CAPTURE_BYTES) {
+            callback(
+                null,
+                IllegalStateException(
+                    "readPixels falló y la resolución no permite usar PixelCopy.",
+                    readPixelsError,
+                ),
+            )
+            return
+        }
+        val bitmap = try {
+            Bitmap.createBitmap(pixelWidth, pixelHeight, Bitmap.Config.ARGB_8888)
+        } catch (error: Throwable) {
+            callback(
+                null,
+                IllegalStateException(
+                    "No se pudo reservar el respaldo PixelCopy: ${error.message}",
+                    readPixelsError,
+                ),
+            )
+            return
+        }
+        try {
+            PixelCopy.request(
+                source,
+                bitmap,
+                { result ->
+                    if (result != PixelCopy.SUCCESS) {
+                        bitmap.recycle()
+                        callback(
+                            null,
+                            IllegalStateException(
+                                "readPixels falló (${readPixelsError?.message}); " +
+                                    "PixelCopy devolvió el código $result.",
+                                readPixelsError,
+                            ),
+                        )
+                        return@request
+                    }
+                    try {
+                        val row = IntArray(pixelWidth)
+                        val rgba = ByteArray(byteCount.toInt())
+                        for (sourceY in 0 until pixelHeight) {
+                            bitmap.getPixels(
+                                row,
+                                0,
+                                pixelWidth,
+                                0,
+                                sourceY,
+                                pixelWidth,
+                                1,
+                            )
+                            val targetY = pixelHeight - 1 - sourceY
+                            for (x in 0 until pixelWidth) {
+                                val color = row[x]
+                                val offset = (targetY * pixelWidth + x) * 4
+                                rgba[offset] = (color shr 16).toByte()
+                                rgba[offset + 1] = (color shr 8).toByte()
+                                rgba[offset + 2] = color.toByte()
+                                rgba[offset + 3] = (color ushr 24).toByte()
+                            }
+                        }
+                        callback(
+                            CapturedPixels(
+                                width = pixelWidth,
+                                height = pixelHeight,
+                                rgba = rgba,
+                                capturedFromSurface = true,
+                                modelPixelCount = PixelProbe.countDifferentPixelsSampled(
+                                    rgba,
+                                    pixelWidth,
+                                    pixelHeight,
+                                    snapshot.backgroundRgb,
+                                ),
+                            ),
+                            null,
+                        )
+                    } catch (error: Throwable) {
+                        callback(
+                            null,
+                            IllegalStateException(
+                                "No se pudo convertir el respaldo PixelCopy: ${error.message}",
+                                readPixelsError,
+                            ),
+                        )
+                    } finally {
+                        bitmap.recycle()
+                    }
+                },
+                captureHandler,
+            )
+        } catch (error: Throwable) {
+            bitmap.recycle()
+            callback(
+                null,
+                IllegalStateException(
+                    "No se pudo solicitar PixelCopy: ${error.message}",
+                    readPixelsError,
+                ),
+            )
         }
     }
 

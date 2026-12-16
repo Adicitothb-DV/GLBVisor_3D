@@ -77,6 +77,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _refreshingAnimationInfo = false;
   bool _captureFlash = false;
   bool _captureInProgress = false;
+  bool _captureSaving = false;
   bool _thumbnailGenerating = false;
   bool _boundsEnabled = false;
   bool _measurementUnitTouched = false;
@@ -315,7 +316,7 @@ class _ViewerScreenState extends State<ViewerScreen>
       await recentsController.setThumbnailPath(source.uri, path);
       _thumbnailGeneratedCount++;
       _thumbnailAttempts = 0;
-    } on Exception catch (error) {
+    } catch (error) {
       _thumbnailAttempts++;
       _thumbnailFailedCount++;
       _thumbnailLastError = '$error';
@@ -1288,20 +1289,10 @@ class _ViewerScreenState extends State<ViewerScreen>
     _captureSavingTimer?.cancel();
     _captureSavingTimer = Timer(const Duration(seconds: 1), () {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..removeCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            duration: Duration(seconds: 30),
-            content: Text('Guardando…'),
-          ),
-        );
+      setState(() => _captureSaving = true);
     });
     try {
-      String? captureWarning;
-      final Uint8List png = await _capturePng(
-        onCaptureWarning: (String warning) => captureWarning = warning,
-      );
+      final Uint8List png = await _capturePng();
       if (!mounted) return;
       final String fileName = captureFileName(
         _source.title,
@@ -1326,12 +1317,7 @@ class _ViewerScreenState extends State<ViewerScreen>
             content: Row(
               children: <Widget>[
                 Expanded(
-                  child: Text(
-                    captureWarning == null
-                        ? 'Captura guardada'
-                        : 'Captura guardada usando la textura renderizada; '
-                              'falló la lectura del framebuffer.',
-                  ),
+                  child: const Text('Captura guardada'),
                 ),
                 TextButton(
                   onPressed: () => unawaited(_showCapturePreview(png)),
@@ -1350,15 +1336,18 @@ class _ViewerScreenState extends State<ViewerScreen>
     } on FilamentException catch (error) {
       total.stop();
       _captureTotalMs = total.elapsedMilliseconds;
-      _showProbeMessage('${error.code}: ${error.message}');
-    } on Exception catch (error) {
+      _showProbeMessage('Error al crear la captura: ${error.code}: ${error.message}');
+    } catch (error) {
       total.stop();
       _captureTotalMs = total.elapsedMilliseconds;
-      _showProbeMessage('No se pudo crear la captura: $error');
+      _showProbeMessage('Error al crear la captura: $error');
     } finally {
       _captureInProgress = false;
       _captureSavingTimer?.cancel();
       _captureSavingTimer = null;
+      if (mounted && _captureSaving) {
+        setState(() => _captureSaving = false);
+      }
     }
   }
 
@@ -1399,11 +1388,9 @@ class _ViewerScreenState extends State<ViewerScreen>
 
   Future<Uint8List> _capturePng({
     int? thumbnailSize,
-    ValueChanged<String>? onCaptureWarning,
   }) async {
     final ui.Image image = await _captureRenderedImage(
       maxPixelDimension: thumbnailSize == null ? null : thumbnailSize * 2,
-      onCaptureWarning: onCaptureWarning,
     );
     final Stopwatch encoding = Stopwatch()..start();
     try {
@@ -1426,7 +1413,6 @@ class _ViewerScreenState extends State<ViewerScreen>
 
   Future<ui.Image> _captureRenderedImage({
     int? maxPixelDimension,
-    ValueChanged<String>? onCaptureWarning,
   }) async {
     final Stopwatch frameWait = Stopwatch()..start();
     CapturedFrame? nativeFrame;
@@ -1438,6 +1424,20 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
     frameWait.stop();
     _captureFrameWaitMs = frameWait.elapsedMilliseconds;
+    if (nativeFrame == null) {
+      final String detail = nativeCaptureError?.toString() ??
+          'El canal no devolvió píxeles del framebuffer.';
+      throw FilamentException(
+        ViewerErrorCodes.captureFailed,
+        'No se pudo leer el framebuffer: $detail',
+      );
+    }
+    if (nativeFrame.modelPixelCount == 0) {
+      throw const FilamentException(
+        ViewerErrorCodes.captureFailed,
+        'La captura nativa no contiene píxeles visibles del modelo.',
+      );
+    }
     final Stopwatch readAndImage = Stopwatch()..start();
     final BuildContext? boundaryContext = _captureBoundaryKey.currentContext;
     final RenderObject? renderObject = boundaryContext?.findRenderObject();
@@ -1459,15 +1459,6 @@ class _ViewerScreenState extends State<ViewerScreen>
     );
     readAndImage.stop();
     _captureReadToImageMs = readAndImage.elapsedMilliseconds;
-    if (nativeFrame == null) {
-      if (nativeCaptureError != null) {
-        onCaptureWarning?.call(
-          'No se pudo leer el framebuffer; se usó la textura renderizada '
-          'para la captura: $nativeCaptureError',
-        );
-      }
-      return image;
-    }
     var imageDisposed = false;
     try {
       final ByteData? rgbaData = await image.toByteData(
@@ -1487,11 +1478,6 @@ class _ViewerScreenState extends State<ViewerScreen>
         nativeFrame: nativeFrame,
       );
       if (containsTexture) return image;
-      if (nativeFrame.modelPixelCount == 0) {
-        throw StateError(
-          'El visor no produjo píxeles visibles del modelo para la captura.',
-        );
-      }
 
       final int width = image.width;
       final int height = image.height;
@@ -2179,6 +2165,52 @@ class _ViewerScreenState extends State<ViewerScreen>
                   opacity: _captureFlash ? 0.62 : 0,
                   duration: const Duration(milliseconds: 80),
                   child: const ColoredBox(color: Colors.white),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: MediaQuery.of(context).disableAnimations
+                        ? Duration.zero
+                        : const Duration(milliseconds: 220),
+                    switchInCurve: AppCurves.easeOutCubic,
+                    switchOutCurve: AppCurves.easeInOutCubic,
+                    child: _captureSaving
+                        ? GlassPanel(
+                            key: const ValueKey<String>('capture-saving'),
+                            blur: false,
+                            opacity: 0.88,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.lg,
+                              vertical: AppSpacing.md,
+                            ),
+                            child: SizedBox(
+                              width: 240,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    'Guardando captura…',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                  const SizedBox(height: AppSpacing.md),
+                                  const LinearProgressIndicator(minHeight: 3),
+                                ],
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey<String>('capture-idle'),
+                          ),
+                  ),
                 ),
               ),
             ),

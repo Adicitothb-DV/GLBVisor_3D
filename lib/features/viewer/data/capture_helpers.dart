@@ -24,6 +24,7 @@ bool captureContainsModelPixels({
   required CapturedFrame nativeFrame,
 }) {
   if (nativeFrame.modelPixelCount == 0 ||
+      nativeFrame.capturedFromSurface ||
       flutterWidth <= 0 ||
       flutterHeight <= 0 ||
       flutterRgba.length != flutterWidth * flutterHeight * 4) {
