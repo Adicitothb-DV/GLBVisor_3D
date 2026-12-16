@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:glbvisor/app/routes.dart';
 import 'package:glbvisor/core/theme/app_theme.dart';
 import 'package:glbvisor/features/home/home_screen.dart';
 import 'package:glbvisor/main.dart';
@@ -27,7 +28,8 @@ Future<void> _pumpHome(
       themeMode: brightness == Brightness.dark
           ? ThemeMode.dark
           : ThemeMode.light,
-      home: const HomeScreen(),
+      initialRoute: AppRoutes.home,
+      onGenerateRoute: AppRoutes.onGenerateRoute,
     ),
   );
   // Deja terminar la entrada escalonada.
@@ -114,7 +116,7 @@ void main() {
     expect(find.text('GLBVisor', findRichText: true), findsOneWidget);
   });
 
-  testWidgets('el icono de ajustes abre la hoja de Ajustes', (
+  testWidgets('el icono de ajustes abre la pantalla de Ajustes', (
     WidgetTester tester,
   ) async {
     addTearDown(tester.view.reset);
@@ -124,7 +126,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Ajustes (próximamente)'), findsOneWidget);
+    expect(find.text('Apariencia'), findsOneWidget);
+    expect(find.text('Rendimiento'), findsOneWidget);
+    expect(find.text('Ajustes (próximamente)'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

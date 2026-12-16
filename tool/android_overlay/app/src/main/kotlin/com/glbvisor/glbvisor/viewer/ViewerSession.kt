@@ -596,6 +596,29 @@ internal class ViewerSession(
         }
     }
 
+    fun setMsaaEnabled(enabled: Boolean, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error(ViewerErrorCodes.ENGINE_ERROR, "El visor ya se cerró.", null)
+            return
+        }
+        msaaEnabled = enabled
+        renderHandler.post {
+            try {
+                renderer?.setMsaaEnabled(enabled)
+                mainHandler.post { result.success(null) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.ENGINE_ERROR,
+                        "No se pudo cambiar el suavizado: ${error.javaClass.simpleName}: " +
+                            (error.message ?: "sin detalle"),
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
     fun playAnimation(index: Int, result: MethodChannel.Result) {
         dispatchRendererCommand(result, invalidArguments = true) {
             it.playAnimation(index)

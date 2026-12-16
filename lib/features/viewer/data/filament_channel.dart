@@ -27,6 +27,8 @@ abstract final class ViewerErrorCodes {
   static const String modelInfoFailed = 'model_info_failed';
   static const String captureFailed = 'capture_failed';
   static const String thumbnailFailed = 'thumbnail_failed';
+  static const String appInfoFailed = 'app_info_failed';
+  static const String repositoryFailed = 'repository_failed';
 }
 
 /// Error del visor nativo con un codigo estable y un mensaje legible.
@@ -73,6 +75,50 @@ class ViewerLoadResult {
   final String? warning;
   final int fileSizeBytes;
   final int triangles;
+}
+
+class AppBuildInfo {
+  const AppBuildInfo({required this.versionName, required this.buildNumber});
+
+  factory AppBuildInfo.fromValue(Object? value) {
+    if (value is! Map<Object?, Object?> ||
+        value['versionName'] is! String ||
+        value['buildNumber'] is! num) {
+      throw const FormatException('Los metadatos de la app no son válidos.');
+    }
+    final num buildNumber = value['buildNumber']! as num;
+    if (!buildNumber.isFinite || buildNumber < 0) {
+      throw const FormatException('El número de compilación no es válido.');
+    }
+    return AppBuildInfo(
+      versionName: (value['versionName']! as String).trim(),
+      buildNumber: buildNumber.toInt(),
+    );
+  }
+
+  final String versionName;
+  final int buildNumber;
+}
+
+class ThumbnailCacheStats {
+  const ThumbnailCacheStats({required this.count, required this.bytes});
+
+  factory ThumbnailCacheStats.fromValue(Object? value) {
+    if (value is! Map<Object?, Object?> ||
+        value['count'] is! num ||
+        value['bytes'] is! num) {
+      throw const FormatException('Las estadísticas de miniaturas no son válidas.');
+    }
+    final num count = value['count']! as num;
+    final num bytes = value['bytes']! as num;
+    if (!count.isFinite || !bytes.isFinite || count < 0 || bytes < 0) {
+      throw const FormatException('Las estadísticas de miniaturas son inválidas.');
+    }
+    return ThumbnailCacheStats(count: count.toInt(), bytes: bytes.toInt());
+  }
+
+  final int count;
+  final int bytes;
 }
 
 /// Estado interno del visor nativo. Se usa solo en el panel de diagnostico
@@ -520,6 +566,34 @@ class FilamentChannel {
     );
   }
 
+  Future<void> clearThumbnails() => _invoke<void>('clearThumbnails');
+
+  Future<ThumbnailCacheStats> thumbnailStats() async {
+    final Object? raw = await _invokeRaw('getThumbnailStats');
+    try {
+      return ThumbnailCacheStats.fromValue(raw);
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.thumbnailFailed,
+        'La respuesta de miniaturas no es válida: ${error.message}',
+      );
+    }
+  }
+
+  Future<AppBuildInfo> appBuildInfo() async {
+    final Object? raw = await _invokeRaw('getAppInfo');
+    try {
+      return AppBuildInfo.fromValue(raw);
+    } on FormatException catch (error) {
+      throw FilamentException(
+        ViewerErrorCodes.appInfoFailed,
+        'La información de versión no es válida: ${error.message}',
+      );
+    }
+  }
+
+  Future<void> openRepository() => _invoke<void>('openRepository');
+
   Future<int> createViewer({
     required int widthPx,
     required int heightPx,
@@ -575,6 +649,12 @@ class FilamentChannel {
       'setQualityPreset',
       <String, Object?>{'preset': preset},
     );
+  }
+
+  Future<void> setMsaaEnabled(bool enabled) {
+    return _invoke<void>('setMsaaEnabled', <String, Object?>{
+      'enabled': enabled,
+    });
   }
 
   Future<ViewerAnimationInfo> animationInfo() async {

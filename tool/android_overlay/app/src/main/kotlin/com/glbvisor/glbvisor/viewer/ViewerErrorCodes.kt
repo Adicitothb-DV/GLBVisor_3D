@@ -22,4 +22,6 @@ internal object ViewerErrorCodes {
     const val MODEL_INFO_FAILED = "model_info_failed"
     const val CAPTURE_FAILED = "capture_failed"
     const val THUMBNAIL_FAILED = "thumbnail_failed"
+    const val APP_INFO_FAILED = "app_info_failed"
+    const val REPOSITORY_FAILED = "repository_failed"
 }

@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'app_colors.dart';
 import 'app_motion.dart';
 import 'app_spacing.dart';
+import 'app_theme_pack.dart';
+import '../icons/app_icons.dart';
 
 /// Estilos que no encajan en TextTheme.
 abstract final class AppType {
@@ -15,26 +17,72 @@ abstract final class AppType {
     letterSpacing: 0.2,
     fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
   );
+
+  static TextStyle numericFor(BuildContext context) {
+    final AppThemeTypography typography =
+        AppThemePack.of(context).typography;
+    return numeric.copyWith(
+      fontFamily: typography.numericFamily,
+      fontWeight: typography.numericWeight,
+      letterSpacing: typography.letterSpacing,
+    );
+  }
 }
 
 abstract final class AppTheme {
-  static ThemeData light() => _build(AppColors.light, Brightness.light);
+  static ThemeData light() =>
+      forPack(AppThemePack.values.first, Brightness.light);
 
-  static ThemeData dark() => _build(AppColors.dark, Brightness.dark);
+  static ThemeData dark() =>
+      forPack(AppThemePack.values.first, Brightness.dark);
 
-  static ThemeData _build(AppPalette p, Brightness brightness) {
+  static ThemeData forPack(
+    AppThemePack pack,
+    Brightness brightness, {
+    Color? accent,
+  }) {
+    AppPalette palette = pack.paletteFor(brightness);
+    if (accent != null) {
+      final Color onAccent = _bestContrast(accent, Colors.black, Colors.white);
+      final Color accentText = _bestContrast(
+        palette.background,
+        Colors.black,
+        Colors.white,
+      );
+      palette = palette.copyWith(
+        accent: accent,
+        accentText: accentText,
+        onAccent: onAccent,
+      );
+    }
+    return _build(pack, palette, brightness);
+  }
+
+  static ThemeData _build(
+    AppThemePack pack,
+    AppPalette p,
+    Brightness brightness,
+  ) {
     final ColorScheme scheme = _scheme(p, brightness);
-    final TextTheme text = _textTheme(p);
-    final BorderSide hairline = BorderSide(color: p.border, width: 1);
+    final TextTheme text = _textTheme(p, pack.typography);
+    final BorderSide hairline = BorderSide(
+      color: p.border,
+      width: pack.shape.borderWidth,
+    );
 
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
       colorScheme: scheme,
-      fontFamily: 'Inter',
+      fontFamily: pack.typography.bodyFamily,
       scaffoldBackgroundColor: p.background,
       canvasColor: p.background,
       textTheme: text,
+      extensions: <ThemeExtension<dynamic>>[
+        p,
+        pack,
+        AppIconStyle(pack.iconWeight),
+      ],
       pageTransitionsTheme: AppMotion.pageTransitions,
       appBarTheme: AppBarTheme(
         elevation: 0,
@@ -57,7 +105,7 @@ abstract final class AppTheme {
         dragHandleColor: p.border,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
-            top: Radius.circular(AppRadius.lg),
+            top: Radius.circular(pack.shape.largeRadius),
           ),
         ),
       ),
@@ -81,7 +129,9 @@ abstract final class AppTheme {
           elevation: 0,
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
-          shape: const RoundedRectangleBorder(borderRadius: AppRadius.smAll),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(pack.shape.smallRadius),
+          ),
           textStyle: text.labelLarge,
         ),
       ),
@@ -94,7 +144,9 @@ abstract final class AppTheme {
           elevation: 0,
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
-          shape: const RoundedRectangleBorder(borderRadius: AppRadius.smAll),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(pack.shape.smallRadius),
+          ),
           textStyle: text.labelLarge,
         ),
       ),
@@ -104,7 +156,9 @@ abstract final class AppTheme {
           disabledForegroundColor: p.textSecondary,
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-          shape: const RoundedRectangleBorder(borderRadius: AppRadius.smAll),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(pack.shape.smallRadius),
+          ),
           textStyle: text.labelLarge,
         ),
       ),
@@ -178,32 +232,38 @@ abstract final class AppTheme {
     );
   }
 
-  static TextTheme _textTheme(AppPalette p) {
+  static TextTheme _textTheme(AppPalette p, AppThemeTypography typography) {
     final TextStyle base = TextStyle(
-      fontFamily: 'Inter',
+      fontFamily: typography.bodyFamily,
       color: p.textPrimary,
+      fontWeight: typography.bodyWeight,
       height: 1.35,
+      letterSpacing: typography.letterSpacing,
+    );
+    final TextStyle heading = base.copyWith(
+      fontFamily: typography.titleFamily,
+      fontWeight: typography.titleWeight,
     );
 
     return TextTheme(
-      headlineLarge: base.copyWith(
+      headlineLarge: heading.copyWith(
         fontSize: 32,
         height: 1.15,
-        fontWeight: FontWeight.w600,
+        fontWeight: typography.titleWeight,
         letterSpacing: -0.6,
       ),
-      headlineMedium: base.copyWith(
+      headlineMedium: heading.copyWith(
         fontSize: 26,
         height: 1.2,
-        fontWeight: FontWeight.w600,
+        fontWeight: typography.titleWeight,
         letterSpacing: -0.4,
       ),
-      titleLarge: base.copyWith(
+      titleLarge: heading.copyWith(
         fontSize: 20,
-        fontWeight: FontWeight.w600,
+        fontWeight: typography.titleWeight,
         letterSpacing: -0.3,
       ),
-      titleMedium: base.copyWith(fontSize: 16, fontWeight: FontWeight.w500),
+      titleMedium: heading.copyWith(fontSize: 16),
       bodyLarge: base.copyWith(fontSize: 16, fontWeight: FontWeight.w400),
       bodyMedium: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400),
       bodySmall: base.copyWith(
@@ -225,5 +285,21 @@ abstract final class AppTheme {
         color: p.textSecondary,
       ),
     );
+  }
+
+  static Color _bestContrast(Color background, Color first, Color second) {
+    return _contrast(background, first) >= _contrast(background, second)
+        ? first
+        : second;
+  }
+
+  static double _contrast(Color first, Color second) {
+    final double firstLuminance = first.computeLuminance();
+    final double secondLuminance = second.computeLuminance();
+    final double lighter =
+        firstLuminance > secondLuminance ? firstLuminance : secondLuminance;
+    final double darker =
+        firstLuminance > secondLuminance ? secondLuminance : firstLuminance;
+    return (lighter + 0.05) / (darker + 0.05);
   }
 }

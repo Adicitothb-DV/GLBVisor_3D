@@ -20,6 +20,10 @@ class FilamentView extends StatefulWidget {
     this.onCameraReset,
     this.borderRadius = AppRadius.md,
     this.msaaEnabled = true,
+    this.invertZoom = false,
+    this.invertVerticalRotation = false,
+    this.rotationSensitivity = 1,
+    this.zoomToFocalPoint = true,
     required this.clearColor,
     this.backgroundColor,
   });
@@ -38,6 +42,10 @@ class FilamentView extends StatefulWidget {
 
   /// Desactiva el MSAA 4x si una GPU concreta da problemas.
   final bool msaaEnabled;
+  final bool invertZoom;
+  final bool invertVerticalRotation;
+  final double rotationSensitivity;
+  final bool zoomToFocalPoint;
   final Color clearColor;
   final Color? backgroundColor;
 
@@ -78,8 +86,7 @@ class _FilamentViewState extends State<FilamentView> {
   Widget build(BuildContext context) {
     final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
     final BorderRadius radius = BorderRadius.circular(widget.borderRadius);
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
 
     return ClipRRect(
       borderRadius: radius,
@@ -116,6 +123,10 @@ class _FilamentViewState extends State<FilamentView> {
                 return SizedBox.expand(
                   child: CameraGestureDetector(
                     controller: widget.controller,
+                    invertZoom: widget.invertZoom,
+                    invertVerticalRotation: widget.invertVerticalRotation,
+                    rotationSensitivity: widget.rotationSensitivity,
+                    zoomToFocalPoint: widget.zoomToFocalPoint,
                     onTap: (Offset position) {
                       final int x = (position.dx * pixelRatio)
                           .floor()

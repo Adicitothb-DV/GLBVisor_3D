@@ -198,6 +198,7 @@ internal class FilamentRenderer(
     private var heavyModel = false
     private var qualityMotionActive = false
     private var supportedMsaa = false
+    private var userMsaaEnabled = msaaRequested
     private var appliedQualityLevel: QualityLevel? = null
     private var captureFullQuality = false
 
@@ -493,6 +494,13 @@ internal class FilamentRenderer(
 
     fun setQualityPreset(preset: QualityPreset) {
         qualityPolicy.setPreset(preset)
+        applyQuality(System.nanoTime())
+        requestRender()
+    }
+
+    fun setMsaaEnabled(enabled: Boolean) {
+        if (userMsaaEnabled == enabled) return
+        userMsaaEnabled = enabled
         applyQuality(System.nanoTime())
         requestRender()
     }
@@ -1527,8 +1535,8 @@ internal class FilamentRenderer(
 
         // Filament requiere ES 3.0 en Android; se consulta ademas si el driver
         // acepta un swapchain con 4 muestras antes de activar MSAA.
-        supportedMsaa = msaaRequested && SwapChain.isMSAASwapChainSupported(engine, 4)
-        msaaActive = supportedMsaa
+        supportedMsaa = SwapChain.isMSAASwapChainSupported(engine, 4)
+        msaaActive = supportedMsaa && userMsaaEnabled
         view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
             enabled = supportedMsaa
             sampleCount = if (supportedMsaa) 4 else 1
@@ -1547,14 +1555,14 @@ internal class FilamentRenderer(
 
     private fun applyQuality(nowNanos: Long) {
         val level = if (captureFullQuality) QualityLevel.HIGH else qualityPolicy.currentLevel(nowNanos)
-        if (appliedQualityLevel == level) return
+        val msaa = level.msaaEnabled && supportedMsaa && userMsaaEnabled
+        if (appliedQualityLevel == level && msaaActive == msaa) return
         view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
             enabled = true
             minScale = level.scale
             maxScale = level.scale
             homogeneousScaling = true
         }
-        val msaa = level.msaaEnabled && supportedMsaa
         view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
             enabled = msaa
             sampleCount = if (msaa) 4 else 1

@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/routes.dart';
+import '../../../core/settings/app_settings.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_theme_pack.dart';
 
 /// Cubo 3D minimalista con giro lento y continuo.
 ///
@@ -40,7 +42,9 @@ class _CubeIllustrationState extends State<CubeIllustration>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _animate = !MediaQuery.disableAnimationsOf(context);
+    _animate =
+      !MediaQuery.disableAnimationsOf(context) &&
+      !AppSettings.instance.reduceMotion;
     if (!_subscribed) {
       final ModalRoute<dynamic>? route = ModalRoute.of(context);
       if (route != null) {
@@ -91,7 +95,10 @@ class _CubeIllustrationState extends State<CubeIllustration>
 
   void _sync() {
     if (!mounted) return;
-    final bool shouldRun = _animate && _routeVisible && _appVisible;
+    final bool animatedVariant =
+      AppThemePack.of(context).cubeStyle != AppCubeStyle.pixel;
+    final bool shouldRun =
+      _animate && animatedVariant && _routeVisible && _appVisible;
     if (shouldRun) {
       if (!_controller.isAnimating) _controller.repeat();
     } else if (_controller.isAnimating) {
@@ -101,8 +108,8 @@ class _CubeIllustrationState extends State<CubeIllustration>
 
   @override
   Widget build(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
+    final AppThemePack pack = AppThemePack.of(context);
 
     return RepaintBoundary(
       child: AnimatedBuilder(
@@ -112,6 +119,8 @@ class _CubeIllustrationState extends State<CubeIllustration>
             painter: _CubePainter(
               angle: _controller.value * 2 * math.pi,
               palette: palette,
+              pixelated: pack.cubeStyle == AppCubeStyle.pixel,
+              homeDecoration: pack.homeDecoration,
             ),
             child: const SizedBox.expand(),
           );
@@ -130,10 +139,17 @@ class _Vec3 {
 }
 
 class _CubePainter extends CustomPainter {
-  _CubePainter({required this.angle, required this.palette});
+  _CubePainter({
+    required this.angle,
+    required this.palette,
+    required this.pixelated,
+    required this.homeDecoration,
+  });
 
   final double angle;
   final AppPalette palette;
+  final bool pixelated;
+  final String? homeDecoration;
 
   static const List<_Vec3> _vertices = <_Vec3>[
     _Vec3(-1, -1, -1),
@@ -157,6 +173,10 @@ class _CubePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (pixelated) {
+      _paintPixelCube(canvas, size);
+      return;
+    }
     final Offset center = size.center(Offset.zero);
     final double radius = size.shortestSide * 0.28;
     final List<_Vec3> rotated = <_Vec3>[
@@ -200,6 +220,80 @@ class _CubePainter extends CustomPainter {
     }
   }
 
+  void _paintPixelCube(Canvas canvas, Size size) {
+    final double cell = size.shortestSide / 17;
+    final double width = cell * 13;
+    final double height = cell * 11;
+    final Offset origin = Offset(
+      (size.width - width) / 2,
+      (size.height - height) / 2,
+    );
+    if (homeDecoration == 'pixelGrid') {
+      final Paint gridPaint = Paint()
+        ..isAntiAlias = false
+        ..color = palette.border.withValues(alpha: 0.18);
+      final double gridStep = cell * 2;
+      for (double x = cell; x < size.width; x += gridStep) {
+        for (double y = cell; y < size.height; y += gridStep) {
+          canvas.drawRect(Rect.fromLTWH(x, y, cell / 4, cell / 4), gridPaint);
+        }
+      }
+    }
+
+    final List<(List<Offset>, Color)> faces = <(List<Offset>, Color)>[
+      (
+        <Offset>[
+          Offset(6, 0),
+          Offset(12, 3),
+          Offset(6, 6),
+          Offset(0, 3),
+        ],
+        palette.accent,
+      ),
+      (
+        <Offset>[
+          Offset(0, 3),
+          Offset(6, 6),
+          Offset(6, 11),
+          Offset(0, 8),
+        ],
+        palette.success,
+      ),
+      (
+        <Offset>[
+          Offset(6, 6),
+          Offset(12, 3),
+          Offset(12, 8),
+          Offset(6, 11),
+        ],
+        palette.error,
+      ),
+    ];
+    for (final (List<Offset> points, Color color) in faces) {
+      final Path face = Path()
+        ..addPolygon(
+          points
+              .map((Offset point) => origin + point * cell)
+              .toList(growable: false),
+          true,
+        );
+      final Paint paint = Paint()
+        ..isAntiAlias = false
+        ..color = color;
+      for (int row = 0; row < 11; row++) {
+        for (int column = 0; column < 13; column++) {
+          final Offset topLeft = origin + Offset(column * cell, row * cell);
+          if (face.contains(topLeft + Offset(cell / 2, cell / 2))) {
+            canvas.drawRect(
+              Rect.fromLTWH(topLeft.dx, topLeft.dy, cell, cell),
+              paint,
+            );
+          }
+        }
+      }
+    }
+  }
+
   _Vec3 _rotate(_Vec3 v) {
     // Giro sobre el eje Y mas una inclinacion fija para dar volumen.
     final double cosY = math.cos(angle);
@@ -223,7 +317,10 @@ class _CubePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CubePainter oldDelegate) {
-    return angle != oldDelegate.angle || palette != oldDelegate.palette;
+    return angle != oldDelegate.angle ||
+        palette != oldDelegate.palette ||
+        pixelated != oldDelegate.pixelated ||
+        homeDecoration != oldDelegate.homeDecoration;
   }
 }
 

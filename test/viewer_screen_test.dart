@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glbvisor/app/routes.dart';
+import 'package:glbvisor/core/settings/app_settings.dart';
 import 'package:glbvisor/core/theme/app_theme.dart';
 import 'package:glbvisor/features/viewer/data/scene_settings.dart';
 import 'package:glbvisor/features/viewer/data/viewer_source.dart';
@@ -21,6 +22,7 @@ Future<void> _pumpViewer(
   bool animatedModel = false,
   bool piecesModel = false,
   bool heavyModel = false,
+  bool settingsAware = false,
 }) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   tester.view.physicalSize = size;
@@ -160,16 +162,38 @@ Future<void> _pumpViewer(
   });
   addTearDown(() => messenger.setMockMethodCallHandler(_viewerChannel, null));
 
-  await tester.pumpWidget(
-    MaterialApp(
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      navigatorObservers: <NavigatorObserver>[appRouteObserver],
-      home: const ViewerScreen(
-        source: AssetSource('assets/models/test.glb'),
-      ),
-    ),
+  Widget app = MaterialApp(
+    theme: AppTheme.light(),
+    darkTheme: AppTheme.dark(),
+    navigatorObservers: <NavigatorObserver>[appRouteObserver],
+    home: const ViewerScreen(source: AssetSource('assets/models/test.glb')),
   );
+  if (settingsAware) {
+    app = ListenableBuilder(
+      listenable: AppSettings.instance,
+      builder: (BuildContext context, Widget? _) {
+        final AppSettings settings = AppSettings.instance;
+        return MaterialApp(
+          theme: AppTheme.forPack(
+            settings.themePack,
+            Brightness.light,
+            accent: settings.accentColor,
+          ),
+          darkTheme: AppTheme.forPack(
+            settings.themePack,
+            Brightness.dark,
+            accent: settings.accentColor,
+          ),
+          themeMode: settings.themeMode,
+          navigatorObservers: <NavigatorObserver>[appRouteObserver],
+          home: const ViewerScreen(
+            source: AssetSource('assets/models/test.glb'),
+          ),
+        );
+      },
+    );
+  }
+  await tester.pumpWidget(app);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 200));
   await tester.pump(const Duration(milliseconds: 250));
@@ -196,6 +220,31 @@ Future<void> _ensureMenuGroupVisible(
 }
 
 void main() {
+  testWidgets('cambiar tema no recrea State ni textura del visor', (
+    WidgetTester tester,
+  ) async {
+    final List<String> calls = <String>[];
+    await AppSettings.instance.setThemePack('original');
+    await _pumpViewer(tester, calls: calls, settingsAware: true);
+
+    final State<ViewerScreen> viewerState = tester.state<State<ViewerScreen>>(
+      find.byType(ViewerScreen),
+    );
+    final int textureId = tester.widget<Texture>(find.byType(Texture)).textureId;
+    expect(textureId, 7);
+
+    await AppSettings.instance.setThemePack('ocean');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+
+    expect(
+      tester.state<State<ViewerScreen>>(find.byType(ViewerScreen)),
+      same(viewerState),
+    );
+    expect(tester.widget<Texture>(find.byType(Texture)).textureId, textureId);
+    expect(calls.where((String call) => call == 'createViewer'), hasLength(1));
+  });
+
   testWidgets('avisa cuando el modelo requiere calidad Ahorro', (
     WidgetTester tester,
   ) async {

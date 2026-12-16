@@ -9,6 +9,7 @@ import '../../app/routes.dart';
 import '../../core/format/file_size.dart';
 import '../../core/format/relative_date.dart';
 import '../../core/icons/app_icons.dart';
+import '../../core/settings/app_settings.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_motion.dart';
 import '../../core/theme/app_spacing.dart';
@@ -48,7 +49,8 @@ class _HomeScreenState extends State<HomeScreen>
     super.didChangeDependencies();
     if (_entranceStarted) return;
     _entranceStarted = true;
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+      AppSettings.instance.reduceMotion) {
       _entrance.value = 1;
     } else {
       _entrance.forward();
@@ -62,7 +64,9 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _openSettings() {
-    unawaited(HapticFeedback.selectionClick());
+    if (AppSettings.instance.hapticsEnabled) {
+      unawaited(HapticFeedback.selectionClick());
+    }
     showSettingsSheet(context);
   }
 
@@ -87,9 +91,7 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final AppPalette palette = theme.brightness == Brightness.dark
-        ? AppColors.dark
-        : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
     final bool isLandscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
 
@@ -196,7 +198,7 @@ class _HomeScreenState extends State<HomeScreen>
                                 ),
                                 child: AppButton(
                                   label: 'Abrir archivo',
-                                  icon: AppIcons.data(AppIconMeaning.openFile),
+                                  icon: AppIcons.dataFor(context, AppIconMeaning.openFile),
                                   expand: true,
                                   onPressed: _openFile,
                                 ),
@@ -208,7 +210,7 @@ class _HomeScreenState extends State<HomeScreen>
                                 ),
                                 child: AppButton(
                                   label: 'Ver modelo de ejemplo',
-                                  icon: AppIcons.data(AppIconMeaning.model),
+                                  icon: AppIcons.dataFor(context, AppIconMeaning.model),
                                   variant: AppButtonVariant.secondary,
                                   expand: true,
                                   onPressed: _openExample,
@@ -284,7 +286,7 @@ class _RecentSection extends StatelessWidget {
       builder: (BuildContext context, Widget? _) {
         final ThemeData theme = Theme.of(context);
         final bool isDark = theme.brightness == Brightness.dark;
-        final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+        final AppPalette palette = AppPalette.of(context);
         final List<RecentFile> entries = _controller.entries;
 
         return Column(
@@ -385,7 +387,7 @@ class _RecentSection extends StatelessWidget {
                 const SizedBox(height: AppSpacing.lg),
                 AppButton(
                   label: 'Borrar todo',
-                  icon: AppIcons.data(AppIconMeaning.delete),
+                  icon: AppIcons.dataFor(context, AppIconMeaning.delete),
                   expand: true,
                   onPressed: () => Navigator.of(ctx).pop(true),
                 ),
@@ -420,7 +422,7 @@ class _RecentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool isDark = theme.brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
     final bool available = _controller.isAvailable(file);
 
     return Padding(

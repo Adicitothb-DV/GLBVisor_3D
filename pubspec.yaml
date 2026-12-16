@@ -25,6 +25,11 @@ flutter:
     - assets/models/test.glb
     - assets/ibl/studio_ibl.ktx
     - assets/materials/axis_bounds.filamat
+    - assets/fonts/DMSerifDisplay-OFL.txt
+    - assets/fonts/Silkscreen-OFL.txt
+    - assets/fonts/Inter-OFL.txt
+    - assets/licenses/Filament-Apache-2.0.txt
+    - assets/licenses/Model-SCEA.txt
 
   fonts:
     - family: Inter
@@ -35,3 +40,11 @@ flutter:
           weight: 500
         - asset: assets/fonts/Inter-SemiBold.ttf
           weight: 600
+    - family: ThemeSerif
+      fonts:
+        - asset: assets/fonts/DMSerifDisplay-Regular.ttf
+          weight: 400
+    - family: ArcadePixel
+      fonts:
+        - asset: assets/fonts/Silkscreen-Regular.ttf
+          weight: 400

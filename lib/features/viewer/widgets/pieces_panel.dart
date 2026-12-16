@@ -28,15 +28,14 @@ class PieceResetChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!snapshot.isModified) return const SizedBox.shrink();
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color accent = (isDark ? AppColors.dark : AppColors.light).accent;
+    final Color accent = AppPalette.of(context).accent;
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 48),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onPressed,
         child: GlassPanel(
-          blur: false,
+
           opacity: 0.96,
           borderRadius: AppRadius.pill,
           padding: const EdgeInsets.symmetric(
@@ -89,8 +88,7 @@ class PieceInfoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final bool isDark = theme.brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
     final Color accentText = palette.accentText;
     final String dimensions = <double?>[
       piece.widthMeters,
@@ -101,7 +99,7 @@ class PieceInfoCard extends StatelessWidget {
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 420),
       child: GlassPanel(
-        blur: false,
+
         opacity: 0.96,
         padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
@@ -145,8 +143,8 @@ class PieceInfoCard extends StatelessWidget {
                   child: _PieceActionButton(
                     label: piece.visible ? 'Ocultar' : 'Mostrar',
                     icon: piece.visible
-                        ? AppIcons.data(AppIconMeaning.hidden)
-                        : AppIcons.data(AppIconMeaning.visible),
+                        ? AppIcons.dataFor(context, AppIconMeaning.hidden)
+                        : AppIcons.dataFor(context, AppIconMeaning.visible),
                     accent: accentText,
                     onPressed: onToggleVisibility,
                   ),
@@ -155,8 +153,8 @@ class PieceInfoCard extends StatelessWidget {
                   child: _PieceActionButton(
                     label: isolationActive ? 'Quitar aislamiento' : 'Aislar',
                     icon: isolationActive
-                        ? AppIcons.data(AppIconMeaning.clearIsolation)
-                        : AppIcons.data(AppIconMeaning.isolate),
+                        ? AppIcons.dataFor(context, AppIconMeaning.clearIsolation)
+                        : AppIcons.dataFor(context, AppIconMeaning.isolate),
                     accent: accentText,
                     onPressed: onToggleIsolation,
                   ),
@@ -165,8 +163,8 @@ class PieceInfoCard extends StatelessWidget {
                   child: _PieceActionButton(
                     label: cameraFocused ? 'Alejar' : 'Acercar',
                     icon: cameraFocused
-                        ? AppIcons.data(AppIconMeaning.zoomOut)
-                        : AppIcons.data(AppIconMeaning.zoomIn),
+                        ? AppIcons.dataFor(context, AppIconMeaning.zoomOut)
+                        : AppIcons.dataFor(context, AppIconMeaning.zoomIn),
                     accent: accentText,
                     onPressed: onToggleFocus,
                   ),
@@ -305,7 +303,7 @@ class _PiecesPanelState extends State<PiecesPanel> {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool isDark = theme.brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
     final PieceInfo? isolated = !widget.snapshot.isolationActive ||
             widget.snapshot.isolatedPieceId == null
         ? null

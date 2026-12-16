@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -41,6 +42,8 @@ class GlbVisorViewerPlugin :
         private const val CHANNEL = "glbvisor/viewer"
         private const val DEFAULT_CLEAR_COLOR = 0xFF000000.toInt()
         private const val REQUEST_PICK_FILE = 0x6C62
+        private const val REPOSITORY_URL =
+            "https://github.com/Adicitothb-DV/GLBVisor_3D"
 
         @Volatile
         private var nativesLoaded = false
@@ -234,6 +237,11 @@ class GlbVisorViewerPlugin :
             "deleteThumbnail" -> deleteThumbnail(call, result)
             "setAutoRotate" -> setAutoRotate(call, result)
             "setQualityPreset" -> setQualityPreset(call, result)
+            "setMsaaEnabled" -> setMsaaEnabled(call, result)
+            "getAppInfo" -> getAppInfo(result, currentContext)
+            "getThumbnailStats" -> getThumbnailStats(result, currentContext)
+            "clearThumbnails" -> clearThumbnails(result, currentContext)
+            "openRepository" -> openRepository(result)
             "animationInfo" -> animationInfo(result)
             "playAnimation" -> playAnimation(call, result)
             "pauseAnimation" -> pauseAnimation(result)
@@ -605,6 +613,102 @@ class GlbVisorViewerPlugin :
             ?: return invalid(result, "preset", "\"auto\", \"high\" o \"saving\"", value)
         val active = session ?: return notReady(result)
         active.setQualityPreset(preset, result)
+    }
+
+    private fun setMsaaEnabled(call: MethodCall, result: MethodChannel.Result) {
+        val enabledValue = call.argument<Any?>("enabled")
+        val enabled = ChannelArgs.flag(enabledValue)
+            ?: return invalid(result, "enabled", "true o false", enabledValue)
+        val active = session ?: return notReady(result)
+        active.setMsaaEnabled(enabled, result)
+    }
+
+    private fun getAppInfo(result: MethodChannel.Result, currentContext: Context) {
+        try {
+            val info = currentContext.packageManager.getPackageInfo(
+                currentContext.packageName,
+                0,
+            )
+            val buildNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            result.success(
+                mapOf(
+                    "versionName" to (info.versionName ?: ""),
+                    "buildNumber" to buildNumber,
+                ),
+            )
+        } catch (error: Throwable) {
+            result.error(
+                ViewerErrorCodes.APP_INFO_FAILED,
+                "No se pudo leer la versión instalada: ${describeThrowable(error)}",
+                null,
+            )
+        }
+    }
+
+    private fun openRepository(result: MethodChannel.Result) {
+        val currentActivity = activity
+            ?: return result.error(
+                ViewerErrorCodes.REPOSITORY_FAILED,
+                "No hay una actividad disponible para abrir el repositorio.",
+                null,
+            )
+        try {
+            currentActivity.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY_URL)),
+            )
+            result.success(null)
+        } catch (error: Throwable) {
+            result.error(
+                ViewerErrorCodes.REPOSITORY_FAILED,
+                "No se pudo abrir el repositorio: ${describeThrowable(error)}",
+                null,
+            )
+        }
+    }
+
+    private fun getThumbnailStats(
+        result: MethodChannel.Result,
+        currentContext: Context,
+    ) {
+        fileIoExecutor.execute {
+            try {
+                val stats = ScreenshotFiles.thumbnailStats(currentContext)
+                mainHandler.post { result.success(stats) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.THUMBNAIL_FAILED,
+                        "No se pudo calcular el tamaño de miniaturas: ${describeThrowable(error)}",
+                        null,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun clearThumbnails(
+        result: MethodChannel.Result,
+        currentContext: Context,
+    ) {
+        fileIoExecutor.execute {
+            try {
+                ScreenshotFiles.clearThumbnails(currentContext)
+                mainHandler.post { result.success(null) }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    result.error(
+                        ViewerErrorCodes.THUMBNAIL_FAILED,
+                        "No se pudieron borrar las miniaturas: ${describeThrowable(error)}",
+                        null,
+                    )
+                }
+            }
+        }
     }
 
     private fun animationInfo(result: MethodChannel.Result) {

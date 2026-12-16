@@ -120,13 +120,31 @@ def patch_gradle() -> None:
             ("minifyEnabled", "minifyEnabled true"),
             ("shrinkResources", "shrinkResources true"),
         )
-    insertion = ""
+    line_start = text.rfind("\n", 0, release_block.start()) + 1
+    release_indent = re.match(r"[ \t]*", text[line_start:]).group(0)
+    closing = re.search(
+        rf"(?m)^{re.escape(release_indent)}}}",
+        text[release_block.end():],
+    )
+    if closing is None:
+        fail(f"No se encontro el cierre de buildTypes.release en {path}")
+    body_start = release_block.end()
+    body_end = body_start + closing.start()
+    release_body = text[body_start:body_end]
     for property_name, setting in release_rules:
-        if not re.search(rf"\b{property_name}\s*(?:=\s*)?true\b", text):
-            insertion += f"\n            {setting}\n"
-    if insertion:
-        end = release_block.end()
-        text = text[:end] + insertion + text[end:]
+        property_pattern = re.compile(
+            rf"(?m)^([ \t]*){re.escape(property_name)}[ \t]*(?:=[ \t]*)?(?:true|false)[ \t]*$"
+        )
+        if property_pattern.search(release_body):
+            release_body = property_pattern.sub(
+                lambda match: f"{match.group(1)}{setting.strip()}",
+                release_body,
+            )
+        else:
+            release_body = (
+                f"\n{release_indent}    {setting.strip()}\n" + release_body
+            )
+    text = text[:body_start] + release_body + text[body_end:]
 
     if "proguard-rules.pro" not in text:
         if kotlin_dsl:

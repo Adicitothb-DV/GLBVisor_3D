@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
+import '../theme/app_theme_pack.dart';
 
 enum AppButtonVariant { primary, secondary }
 
@@ -24,8 +25,8 @@ class AppButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
+    final double radius = AppThemePack.of(context).shape.smallRadius;
     final TextTheme text = Theme.of(context).textTheme;
 
     final Widget content = Row(
@@ -55,8 +56,8 @@ class AppButton extends StatelessWidget {
         EdgeInsets.symmetric(horizontal: AppSpacing.xl),
       ),
       elevation: const WidgetStatePropertyAll<double>(0),
-      shape: const WidgetStatePropertyAll<OutlinedBorder>(
-        RoundedRectangleBorder(borderRadius: AppRadius.smAll),
+      shape: WidgetStatePropertyAll<OutlinedBorder>(
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
       ),
       textStyle: WidgetStatePropertyAll<TextStyle?>(
         text.labelLarge?.copyWith(fontWeight: FontWeight.w500),

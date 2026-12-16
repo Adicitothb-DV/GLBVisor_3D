@@ -66,6 +66,10 @@ Future<ViewerController> _pumpGestureArea(
   Widget? overlay,
   FakeViewPadding gestureInsets = const FakeViewPadding(),
   ValueChanged<Offset>? onTap,
+  bool invertZoom = false,
+  bool invertVerticalRotation = false,
+  double rotationSensitivity = 1,
+  bool zoomToFocalPoint = true,
 }) async {
   tester.view.physicalSize = const Size(400, 800);
   tester.view.devicePixelRatio = 2;
@@ -84,6 +88,10 @@ Future<ViewerController> _pumpGestureArea(
             Positioned.fill(
               child: CameraGestureDetector(
                 controller: controller,
+                invertZoom: invertZoom,
+                invertVerticalRotation: invertVerticalRotation,
+                rotationSensitivity: rotationSensitivity,
+                zoomToFocalPoint: zoomToFocalPoint,
                 onTap: onTap,
                 child: const ColoredBox(color: Color(0x00000000)),
               ),
@@ -172,6 +180,67 @@ void main() {
       findsNothing,
     );
     expect(channel.commands, isNot(contains('fling')));
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets('invierte zoom y puede omitir el zoom focal', (
+    WidgetTester tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    final _CameraChannel channel = _CameraChannel();
+    final ViewerController controller = await _pumpGestureArea(
+      tester,
+      channel,
+      invertZoom: true,
+      zoomToFocalPoint: false,
+    );
+    addTearDown(controller.dispose);
+
+    final TestGesture first = await tester.startGesture(
+      const Offset(70, 180),
+      pointer: 1,
+    );
+    final TestGesture second = await tester.startGesture(
+      const Offset(130, 180),
+      pointer: 2,
+    );
+    await first.moveBy(const Offset(-10, 0));
+    await second.moveBy(const Offset(20, 0));
+    await tester.pump();
+
+    expect(channel.gestures.single['zoomFactor'], lessThan(1));
+    expect(channel.gestures.single.containsKey('focalX'), isFalse);
+
+    await second.up();
+    await first.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets('invierte giro vertical y aplica sensibilidad', (
+    WidgetTester tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    final _CameraChannel channel = _CameraChannel();
+    final ViewerController controller = await _pumpGestureArea(
+      tester,
+      channel,
+      invertVerticalRotation: true,
+      rotationSensitivity: 1.5,
+    );
+    addTearDown(controller.dispose);
+
+    final TestGesture gesture = await tester.startGesture(
+      const Offset(100, 160),
+    );
+    await gesture.moveBy(const Offset(10, 4));
+    await tester.pump();
+
+    expect(channel.gestures.single['orbitDx'], 30);
+    expect(channel.gestures.single['orbitDy'], -12);
+
+    await gesture.up();
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   });
 

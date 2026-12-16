@@ -3,6 +3,21 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 enum AppIconWeight { thin, light, regular, bold, fill, duotone }
 
+@immutable
+class AppIconStyle extends ThemeExtension<AppIconStyle> {
+  const AppIconStyle(this.weight);
+
+  final AppIconWeight weight;
+
+  @override
+  AppIconStyle copyWith({AppIconWeight? weight}) =>
+    AppIconStyle(weight ?? this.weight);
+
+  @override
+  AppIconStyle lerp(covariant AppIconStyle? other, double t) =>
+    other == null || t < 0.5 ? this : other;
+}
+
 enum AppIconMeaning {
   back,
   close,
@@ -629,10 +644,40 @@ abstract final class AppIcons {
     );
   }
 
+  static IconData dataFor(
+    BuildContext context,
+    AppIconMeaning meaning, {
+    AppIconWeight? weight,
+  }) {
+    final AppIconWeight resolvedWeight =
+        weight ??
+        Theme.of(context).extension<AppIconStyle>()?.weight ??
+        AppIconWeight.regular;
+    return data(meaning, weight: resolvedWeight);
+  }
+
   static Widget icon(
     AppIconMeaning meaning, {
-    AppIconWeight weight = AppIconWeight.regular,
+    AppIconWeight? weight,
     double? size = 20,
+    Color? color,
+  }) {
+    return Builder(
+      builder: (BuildContext context) => _buildIcon(
+        meaning,
+        weight ??
+            Theme.of(context).extension<AppIconStyle>()?.weight ??
+            AppIconWeight.regular,
+        size: size,
+        color: color,
+      ),
+    );
+  }
+
+  static Widget _buildIcon(
+    AppIconMeaning meaning,
+    AppIconWeight weight, {
+    double? size,
     Color? color,
   }) {
     final Object glyph = _glyph(meaning, weight);

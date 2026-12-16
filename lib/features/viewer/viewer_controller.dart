@@ -463,6 +463,9 @@ class ViewerController extends ChangeNotifier {
   Future<bool> setBoundsVisible(bool visible) =>
       _featureAction(() => _channel.setBoundsVisible(visible));
 
+  Future<bool> setMsaaEnabled(bool enabled) =>
+      _featureAction(() => _channel.setMsaaEnabled(enabled));
+
   Future<bool> setViewPreset(String preset) =>
       _featureAction(() => _channel.setViewPreset(preset));
 

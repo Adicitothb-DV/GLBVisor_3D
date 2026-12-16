@@ -65,6 +65,24 @@ internal object ScreenshotFiles {
         }
     }
 
+    fun thumbnailStats(context: Context): Map<String, Long> {
+        val directory = File(context.filesDir, "thumbs")
+        val thumbnails = directory.listFiles()?.filter { it.isFile }.orEmpty()
+        return mapOf(
+            "count" to thumbnails.size.toLong(),
+            "bytes" to thumbnails.sumOf { it.length() },
+        )
+    }
+
+    fun clearThumbnails(context: Context) {
+        val directory = File(context.filesDir, "thumbs")
+        directory.listFiles()?.forEach { file ->
+            if (file.isFile && !file.delete()) {
+                throw IOException("No se pudo borrar ${file.name}.")
+            }
+        }
+    }
+
     fun shareScreenshot(activity: Activity, shareToken: String) {
         require(safeFileName.matches(shareToken)) { "El identificador de captura no es válido." }
         val directory = File(activity.cacheDir, "captures").canonicalFile

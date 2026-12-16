@@ -162,6 +162,18 @@ class RecentsController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> clearThumbnails() async {
+    await load();
+    final List<RecentFile> entries = List<RecentFile>.from(_store.entries);
+    await _channel.clearThumbnails();
+    for (final RecentFile file in entries) {
+      if (file.thumbnailPath != null) {
+        await _store.add(file.withoutThumbnail());
+      }
+    }
+    _notify();
+  }
+
   Future<void> addRecent(RecentFile file) => add(file);
   Future<void> upsert(RecentFile file) => add(file);
   Future<void> record(RecentFile file) => add(file);

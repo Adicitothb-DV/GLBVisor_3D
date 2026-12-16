@@ -19,6 +19,10 @@ class CameraGestureDetector extends StatefulWidget {
     this.onGestureStart,
     this.onCameraMoved,
     this.onCameraReset,
+    this.invertZoom = false,
+    this.invertVerticalRotation = false,
+    this.rotationSensitivity = 1,
+    this.zoomToFocalPoint = true,
   });
 
   final ViewerController controller;
@@ -27,6 +31,10 @@ class CameraGestureDetector extends StatefulWidget {
   final VoidCallback? onGestureStart;
   final VoidCallback? onCameraMoved;
   final VoidCallback? onCameraReset;
+  final bool invertZoom;
+  final bool invertVerticalRotation;
+  final double rotationSensitivity;
+  final bool zoomToFocalPoint;
 
   @override
   State<CameraGestureDetector> createState() => _CameraGestureDetectorState();
@@ -80,8 +88,7 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
 
   @override
   Widget build(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color accent = (isDark ? AppColors.dark : AppColors.light).accent;
+    final Color accent = AppPalette.of(context).accent;
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: _onPointerDown,
@@ -253,13 +260,20 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
         final double pixelRatio = MediaQuery.devicePixelRatioOf(context);
         unawaited(
           widget.controller.cameraGesture(
-            orbitDx: orbit.dx,
-            orbitDy: orbit.dy,
+            orbitDx: orbit.dx * widget.rotationSensitivity,
+            orbitDy:
+              orbit.dy *
+              widget.rotationSensitivity *
+              (widget.invertVerticalRotation ? -1 : 1),
             panDx: pan.dx,
             panDy: pan.dy,
-            zoomFactor: zoom,
-            focalX: focal == null ? null : focal.dx * pixelRatio,
-            focalY: focal == null ? null : focal.dy * pixelRatio,
+            zoomFactor: widget.invertZoom ? 1 / zoom : zoom,
+            focalX: !widget.zoomToFocalPoint || focal == null
+              ? null
+              : focal.dx * pixelRatio,
+            focalY: !widget.zoomToFocalPoint || focal == null
+              ? null
+              : focal.dy * pixelRatio,
           ),
         );
       }
@@ -274,7 +288,13 @@ class _CameraGestureDetectorState extends State<CameraGestureDetector>
     _gestureEnded = true;
     _finishAfterPendingGesture(() {
       unawaited(
-        widget.controller.cameraFling(vx: velocity.dx, vy: velocity.dy),
+        widget.controller.cameraFling(
+          vx: velocity.dx * widget.rotationSensitivity,
+          vy:
+              velocity.dy *
+              widget.rotationSensitivity *
+              (widget.invertVerticalRotation ? -1 : 1),
+        ),
       );
       _clearGesture();
     });

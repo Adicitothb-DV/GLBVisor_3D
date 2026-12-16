@@ -33,16 +33,17 @@ conexión de red para usarla.
   temporales de diagnóstico (por ejemplo, medición de píxeles, iluminación y
   culling), con tiempos de frame promedio/p95, callbacks en reposo, carga del
   modelo, heap nativo aproximado, entradas de cámara y calidad actual.
-- Temas claro y oscuro, diseño Material 3, fuente Inter, animaciones de inicio
-  y respeto por las áreas seguras del dispositivo.
+- Ajustes por categorías para apariencia, visor, rendimiento, datos y acerca de.
+- Ocho temas completos con modo claro/oscuro cuando corresponde, acento
+  personalizable, previews en vivo y una preferencia de movimiento reducido.
+- Luz, fondos y visualización por modelo en el menú circular de Escena;
+  preferencias de luz y fondo se conservan entre sesiones.
+- Auto-giro y caja al abrir, unidades, inversión de gestos, sensibilidad,
+  zoom focal, MSAA y calidad adaptativa configurables.
+- Diseño Material 3, Inter, títulos serif para Papel, tipografía pixelada para
+  Arcade 8-bit, animaciones de inicio y respeto por las áreas seguras.
 - Iconos Phosphor con pesos seleccionables a través del catálogo semántico
-  `AppIcons`; el estilo actual es Regular.
-
-**Aún no implementado:** Ajustes funcionales. Los gestos de cámara permiten
-orbitar, desplazar y acercar/alejar el modelo; mientras se interactúa, el
-renderizador reduce temporalmente la calidad y reanuda el auto-giro al soltar.
-El visor también incluye caja envolvente, dimensiones, unidades y vistas
-predefinidas. La pantalla de Ajustes es actualmente un marcador.
+  `AppIcons`, con el peso definido por el tema.
 
 ## Arquitectura
 
@@ -59,7 +60,9 @@ registrada con `TextureRegistry`; no se usa un `PlatformView`.
   manifiesto y dependencias de Filament; se puede ejecutar repetidamente.
 - `tool/make_bad_glb.py`: genera modelos GLB dañados en `build/bad_glb/` para
   probar los mensajes de error.
-- `assets/`: fuentes Inter, modelo GLB de ejemplo y entorno IBL.
+- `assets/`: fuentes Inter, DM Serif Display y Silkscreen; modelo GLB de
+  ejemplo y entorno IBL. Las fuentes nuevas se empaquetan localmente y sus
+  licencias OFL aparecen en la página de licencias.
 - `lib/core/icons/app_icons.dart`: catálogo semántico único de iconos; las
   pantallas no dependen directamente del paquete de iconos.
 - `docs/ICONOGRAFIA.md`: tabla de significados, glifos y criterios de uso.
@@ -194,15 +197,26 @@ isShrinkResources = false
 ```
 
 Vuelve a generar el APK con `flutter build apk --release --split-per-abi`.
-El workflow **Bootstrap Android** vuelve a habilitar R8 al aplicar el overlay.
+Es un rollback temporal. Para volver a release minificado, cambia ambas
+opciones a `true` o ejecuta `python3 tool/apply_android_overlay.py`; el script
+normaliza incluso valores `false` y vuelve a activar R8. **Bootstrap Android**
+también lo activa al regenerar la plataforma.
 
 ## Licencias de recursos
 
 - **Inter 4.1:** SIL Open Font License 1.1.
+- **DM Serif Display Regular:** SIL Open Font License 1.1; fuente de títulos del
+  tema Papel.
+- **Silkscreen Regular:** SIL Open Font License 1.1; fuente pixelada del tema
+  Arcade 8-bit.
+- **Filament 1.81.2:** Apache License 2.0. El texto se incluye en
+  `assets/licenses/Filament-Apache-2.0.txt` y aparece en la página de licencias.
 - **Modelo de ejemplo `assets/models/test.glb`:** Duck de Khronos
   glTF-Sample-Assets; copyright 2006 Sony, bajo SCEA Shared Source License 1.0.
   Consulta
   [la licencia del asset](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/SCEA.txt).
+  El texto también se incluye en `assets/licenses/Model-SCEA.txt` y en la
+  página de licencias.
 - **`assets/ibl/studio_ibl.ktx`:** entorno derivado del `default_env` de
   Filament, distribuido bajo Apache License 2.0 y generado con `cmgen`.
 - **`phosphoricons_flutter` 1.1.1:** paquete comunitario bajo MIT, basado en

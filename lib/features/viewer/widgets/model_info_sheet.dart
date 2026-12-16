@@ -31,9 +31,7 @@ class ModelInfoSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final AppPalette palette = theme.brightness == Brightness.dark
-        ? AppColors.dark
-        : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
     final double maxHeight = MediaQuery.sizeOf(context).height * 0.9;
     final ModelInfo? model = info;
 

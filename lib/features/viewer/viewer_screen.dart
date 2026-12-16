@@ -13,8 +13,8 @@ import '../../app/app_navigator.dart';
 import '../../app/routes.dart';
 import '../../features/home/data/recent_file.dart';
 import '../../features/home/data/recents_controller.dart';
-import '../../core/theme/app_colors.dart';
 import '../../core/icons/app_icons.dart';
+import '../../core/settings/app_settings.dart';
 import '../../core/theme/app_motion.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_theme.dart';
@@ -34,8 +34,18 @@ import 'data/view_preset.dart';
 import 'data/quality_preset.dart';
 import 'viewer_controller.dart';
 import 'widgets/filament_view.dart';
+import 'widgets/arcade_loader.dart';
 import 'widgets/model_info_sheet.dart';
 import 'widgets/pieces_panel.dart';
+
+Duration _motionDuration(Duration base, AppSettings settings) {
+  if (settings.reduceMotion) return Duration.zero;
+  return Duration(
+    milliseconds:
+        (base.inMilliseconds * settings.themePack.motion.durationMultiplier)
+            .round(),
+  );
+}
 
 /// Visor 3D. Muestra un asset de la app o un archivo del telefono.
 class ViewerScreen extends StatefulWidget {
@@ -83,6 +93,8 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _measurementUnitTouched = false;
   bool _sceneSettingsLoaded = false;
   bool _sceneSettingsTouched = false;
+  bool _lastMsaaSetting = true;
+  int _lastSettingsResetRevision = 0;
   bool _piecesPanelOpen = false;
   double _piecesPanelHeightFraction = 0.48;
   MeasurementUnit _measurementUnit = MeasurementUnit.meters;
@@ -125,16 +137,21 @@ class _ViewerScreenState extends State<ViewerScreen>
     _source = widget.source;
     _menuAnimation = AnimationController(
       vsync: this,
-      duration: _menuAnimationDuration,
-      reverseDuration: const Duration(milliseconds: 180),
+      duration: _motionDuration(_menuAnimationDuration, AppSettings.instance),
+      reverseDuration: _motionDuration(
+        const Duration(milliseconds: 180),
+        AppSettings.instance,
+      ),
     );
     _actionsAnimation = AnimationController(
       vsync: this,
-      duration: AppDurations.medium,
-      reverseDuration: AppDurations.fast,
+      duration: _motionDuration(AppDurations.medium, AppSettings.instance),
+      reverseDuration: _motionDuration(AppDurations.fast, AppSettings.instance),
     );
     _sceneSettingsReady = _restoreSceneSettings();
     _qualityPresetReady = _restoreQualityPreset();
+    _lastSettingsResetRevision = AppSettings.instance.resetRevision;
+    AppSettings.instance.addListener(_handleAppSettingsChanged);
     registerActiveViewer(_replaceSource);
     _controller.addListener(_handleControllerChanged);
     _controller.diagnosticsListenable.addListener(_handleDiagnosticsChanged);
@@ -209,6 +226,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (_observedRoute != null) appRouteObserver.unsubscribe(this);
+    AppSettings.instance.removeListener(_handleAppSettingsChanged);
     _controller.removeListener(_handleControllerChanged);
     _controller.diagnosticsListenable.removeListener(_handleDiagnosticsChanged);
     unregisterActiveViewer(_replaceSource);
@@ -363,7 +381,9 @@ class _ViewerScreenState extends State<ViewerScreen>
       _lastPieceError = pieceError;
       _showProbeMessage('Piezas: $pieceError');
     }
-    final String? loadWarning = _controller.loadWarning;
+    final String? loadWarning = AppSettings.instance.heavyModelWarningEnabled
+      ? _controller.loadWarning
+      : null;
     if (loadWarning == null) {
       _lastLoadWarning = null;
     } else if (loadWarning != _lastLoadWarning) {
@@ -396,18 +416,23 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
   }
 
-  Future<void> _restoreSceneSettings() async {
+  Future<void> _restoreSceneSettings({bool force = false}) async {
     try {
       final SharedPreferences preferences =
           await SharedPreferences.getInstance();
       if (!mounted) return;
       final ViewerSceneSettings restored =
           ViewerSceneSettings.restore(preferences);
-      if (!_sceneSettingsTouched) {
+      if (force || !_sceneSettingsTouched) {
         setState(() {
           _sceneSettings = restored;
+          _sceneSettingsTouched = false;
           _sceneSettingsLoaded = true;
         });
+        if (force && _controller.hasViewer) {
+          await _applyLightingSettings();
+          await _controller.setClearColor(_clearColorForScene(context));
+        }
       } else {
         setState(() => _sceneSettingsLoaded = true);
       }
@@ -426,6 +451,78 @@ class _ViewerScreenState extends State<ViewerScreen>
     } on Exception catch (error) {
       if (mounted) {
         _showProbeMessage('No se pudo leer la calidad preferida: $error');
+      }
+    }
+  }
+
+  void _handleAppSettingsChanged() {
+    if (!mounted) return;
+    final AppSettings settings = AppSettings.instance;
+    _menuAnimation.duration = _motionDuration(
+      _menuAnimationDuration,
+      settings,
+    );
+    _menuAnimation.reverseDuration = _motionDuration(
+      const Duration(milliseconds: 180),
+      settings,
+    );
+    _actionsAnimation.duration = _motionDuration(
+      AppDurations.medium,
+      settings,
+    );
+    _actionsAnimation.reverseDuration = _motionDuration(
+      AppDurations.fast,
+      settings,
+    );
+    if (settings.reduceMotion) {
+      _menuAnimation.stop();
+      _menuAnimation.value = _menuExpanded ? 1 : 0;
+      _actionsAnimation.stop();
+      _actionsAnimation.value = _controlsVisible ? 1 : 0;
+    }
+    final ViewerBackgroundChoice? background =
+        ViewerBackgroundChoice.fromStorage(settings.viewerBackground);
+    final MeasurementUnit? unit =
+        MeasurementUnit.fromStorage(settings.measurementUnit);
+    final ViewerQualityPreset quality =
+        ViewerQualityPreset.fromStorage(settings.qualityPreset);
+    final bool msaaChanged = settings.msaaEnabled != _lastMsaaSetting;
+    final bool sceneChanged =
+        _sceneSettingsLoaded &&
+        background != null &&
+        background != _sceneSettings.background;
+    final bool qualityChanged = quality != _qualityPreset;
+    void updateSettingsState() {
+      if (sceneChanged) {
+        _sceneSettings = _sceneSettings.copyWith(background: background);
+      }
+      if (unit != null) _measurementUnit = unit;
+      _qualityPreset = quality;
+      _lastMsaaSetting = settings.msaaEnabled;
+    }
+    if (_screenVisible) {
+      setState(updateSettingsState);
+    } else {
+      updateSettingsState();
+    }
+    if (sceneChanged && _controller.hasViewer) {
+      unawaited(_controller.setClearColor(_clearColorForScene(context)));
+    }
+    if (qualityChanged && _controller.hasViewer) {
+      unawaited(_applyQualityPreference(quality.id));
+    }
+    if (msaaChanged && _controller.hasViewer) {
+      unawaited(_applyMsaaPreference(settings.msaaEnabled));
+    }
+    final bool settingsWereReset =
+        settings.resetRevision != _lastSettingsResetRevision;
+    _lastSettingsResetRevision = settings.resetRevision;
+    if (settingsWereReset) {
+      if (_sceneSettingsLoaded) unawaited(_restoreSceneSettings(force: true));
+      if (_controller.autoRotate) unawaited(_controller.setAutoRotate(false));
+      if (_boundsEnabled) unawaited(_toggleBounds());
+      if (_visualizationMode != ViewerVisualizationMode.normal) {
+        unawaited(_setVisualizationMode(ViewerVisualizationMode.normal));
       }
     }
   }
@@ -456,19 +553,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   Future<void> _persistMeasurementUnit(MeasurementUnit unit) async {
-    try {
-      final SharedPreferences preferences =
-          await SharedPreferences.getInstance();
-      final bool saved = await preferences.setString(
-        _measurementUnitKey,
-        unit.label,
-      );
-      if (!saved && mounted) {
-        _showProbeMessage('No se pudo guardar la unidad ${unit.label}.');
-      }
-    } on Exception catch (error) {
-      if (mounted) _showProbeMessage('No se pudo guardar la unidad: $error');
-    }
+    await AppSettings.instance.setMeasurementUnit(unit.label);
   }
 
   void _markViewFree() {
@@ -524,8 +609,13 @@ class _ViewerScreenState extends State<ViewerScreen>
     });
     if (_controller.textureId != null && _sceneSettingsLoaded) {
       _loadRequested = true;
-      unawaited(_controller.loadSource(next));
+      unawaited(_loadSourceAndApplyOpenSettings(next));
     }
+  }
+
+  Future<void> _loadSourceAndApplyOpenSettings(ViewerSource source) async {
+    await _controller.loadSource(source);
+    if (mounted && _controller.isModelReady) await _applyOpenSettings();
   }
 
   void _handleCreated() {
@@ -543,6 +633,30 @@ class _ViewerScreenState extends State<ViewerScreen>
     await _applySceneSettingsToViewer();
     if (!mounted) return;
     await _controller.loadSource(_source);
+    if (mounted && _controller.isModelReady) await _applyOpenSettings();
+  }
+
+  Future<void> _applyOpenSettings() async {
+    final AppSettings settings = AppSettings.instance;
+    if (settings.autoRotateOnOpen) {
+      final bool applied = await _controller.setAutoRotate(true);
+      if (!applied && mounted) {
+        _showProbeMessage(
+          _controller.probeMessage ?? 'No se pudo activar el auto-giro.',
+        );
+      }
+    }
+    if (settings.showBoundsOnOpen && !_boundsEnabled) {
+      final bool applied = await _controller.setBoundsVisible(true);
+      if (!mounted) return;
+      if (applied) {
+        setState(() => _boundsEnabled = true);
+      } else {
+        _showProbeMessage(
+          _controller.probeMessage ?? 'No se pudo mostrar la caja envolvente.',
+        );
+      }
+    }
   }
 
   Future<void> _applySceneSettingsToViewer() async {
@@ -552,6 +666,14 @@ class _ViewerScreenState extends State<ViewerScreen>
     if (!qualityApplied && mounted) {
       _showProbeMessage(
         _controller.probeMessage ?? 'No se pudo aplicar la calidad.',
+      );
+    }
+    final bool msaaApplied = await _controller.setMsaaEnabled(
+      AppSettings.instance.msaaEnabled,
+    );
+    if (!msaaApplied && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar el suavizado.',
       );
     }
     final bool lightingApplied = await _controller.setLighting(
@@ -565,6 +687,24 @@ class _ViewerScreenState extends State<ViewerScreen>
       );
     }
     await _controller.setClearColor(_clearColorForScene(context));
+  }
+
+  Future<void> _applyQualityPreference(String preset) async {
+    final bool applied = await _controller.setQualityPreset(preset);
+    if (!applied && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar la calidad.',
+      );
+    }
+  }
+
+  Future<void> _applyMsaaPreference(bool enabled) async {
+    final bool applied = await _controller.setMsaaEnabled(enabled);
+    if (!applied && mounted) {
+      _showProbeMessage(
+        _controller.probeMessage ?? 'No se pudo cambiar el suavizado.',
+      );
+    }
   }
 
   Color _clearColorForScene(BuildContext context) =>
@@ -588,6 +728,9 @@ class _ViewerScreenState extends State<ViewerScreen>
       unawaited(_applyLightingSettings());
     }
     if (persist) unawaited(_persistSceneSettings());
+    if (previous.background != next.background) {
+      unawaited(AppSettings.instance.setViewerBackground(next.background.id));
+    }
   }
 
   Future<void> _applyLightingSettings() async {
@@ -928,6 +1071,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   Future<void> _selectionHapticFeedback() async {
+    if (!AppSettings.instance.hapticsEnabled) return;
     try {
       await HapticFeedback.selectionClick();
     } on PlatformException catch (error) {
@@ -1071,7 +1215,7 @@ class _ViewerScreenState extends State<ViewerScreen>
 
   static Color _themeBackground(BuildContext context) {
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    return (isDark ? AppColors.dark : AppColors.light).background;
+    return AppPalette.of(context).background;
   }
 
   List<_ViewerMenuGroup> _menuGroups({
@@ -1085,19 +1229,19 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'camera',
         label: 'Cámara',
-        icon: AppIcons.data(AppIconMeaning.cameraMovement),
+        icon: AppIcons.dataFor(context, AppIconMeaning.cameraMovement),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'reset-camera',
             label: 'Reiniciar cámara',
-            icon: AppIcons.data(AppIconMeaning.resetCamera),
+            icon: AppIcons.dataFor(context, AppIconMeaning.resetCamera),
             enabled: canProbe,
             onTap: _resetCamera,
           ),
           _ViewerMenuAction(
             id: 'auto-rotate',
             label: _controller.autoRotate ? 'Detener auto-giro' : 'Auto-giro',
-            icon: AppIcons.data(
+            icon: AppIcons.dataFor(context,
               _controller.autoRotate
                   ? AppIconMeaning.stopAutoRotate
                   : AppIconMeaning.autoRotate,
@@ -1112,14 +1256,14 @@ class _ViewerScreenState extends State<ViewerScreen>
         _ViewerMenuGroup(
           id: 'animation',
           label: 'Animación',
-          icon: AppIcons.data(AppIconMeaning.animation),
+          icon: AppIcons.dataFor(context, AppIconMeaning.animation),
           actions: <_ViewerMenuAction>[
             _ViewerMenuAction(
               id: 'animation-play-pause',
               label: animation.isPlaying ? 'Pausar' : 'Reproducir',
               icon: animation.isPlaying
-                  ? AppIcons.data(AppIconMeaning.pause)
-                  : AppIcons.data(AppIconMeaning.play),
+                  ? AppIcons.dataFor(context, AppIconMeaning.pause)
+                  : AppIcons.dataFor(context, AppIconMeaning.play),
               enabled: canRotate,
               isActive: animation.isPlaying,
               onTap: _toggleAnimationPlayback,
@@ -1127,7 +1271,7 @@ class _ViewerScreenState extends State<ViewerScreen>
             _ViewerMenuAction(
               id: 'animation-restart',
               label: 'Reiniciar',
-              icon: AppIcons.data(AppIconMeaning.restartAnimation),
+              icon: AppIcons.dataFor(context, AppIconMeaning.restartAnimation),
               enabled: canRotate,
               onTap: _restartAnimation,
             ),
@@ -1136,26 +1280,26 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'scene',
         label: 'Escena',
-        icon: AppIcons.data(AppIconMeaning.sceneControls),
+        icon: AppIcons.dataFor(context, AppIconMeaning.sceneControls),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'scene-light',
             label: 'Luz',
-            icon: AppIcons.data(AppIconMeaning.light),
+            icon: AppIcons.dataFor(context, AppIconMeaning.light),
             enabled: canProbe && _sceneSettingsLoaded,
             onTap: _showLightingSheet,
           ),
           _ViewerMenuAction(
             id: 'scene-background',
             label: 'Fondo',
-            icon: AppIcons.data(AppIconMeaning.background),
+            icon: AppIcons.dataFor(context, AppIconMeaning.background),
             enabled: canProbe && _sceneSettingsLoaded,
             onTap: _showBackgroundSheet,
           ),
           _ViewerMenuAction(
             id: 'scene-visualization',
             label: 'Visualización',
-            icon: AppIcons.data(AppIconMeaning.visualization),
+            icon: AppIcons.dataFor(context, AppIconMeaning.visualization),
             enabled: canRotate && _sceneSettingsLoaded,
             onTap: _showVisualizationSheet,
           ),
@@ -1164,12 +1308,12 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'measure',
         label: 'Medir',
-        icon: AppIcons.data(AppIconMeaning.measurement),
+        icon: AppIcons.dataFor(context, AppIconMeaning.measurement),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'bounds',
             label: _boundsEnabled ? 'Ocultar caja' : 'Mostrar caja',
-            icon: AppIcons.data(
+            icon: AppIcons.dataFor(context,
               _boundsEnabled
                   ? AppIconMeaning.hidden
                   : AppIconMeaning.bounds,
@@ -1184,12 +1328,12 @@ class _ViewerScreenState extends State<ViewerScreen>
         _ViewerMenuGroup(
           id: 'pieces',
           label: 'Piezas',
-          icon: AppIcons.data(AppIconMeaning.pieces),
+          icon: AppIcons.dataFor(context, AppIconMeaning.pieces),
           actions: <_ViewerMenuAction>[
             _ViewerMenuAction(
               id: 'open-pieces',
               label: 'Abrir piezas',
-              icon: AppIcons.data(AppIconMeaning.hierarchy),
+              icon: AppIcons.dataFor(context, AppIconMeaning.hierarchy),
               enabled: canRotate,
               onTap: _openPiecesPanel,
             ),
@@ -1198,12 +1342,12 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'info',
         label: 'Información',
-        icon: AppIcons.data(AppIconMeaning.info),
+        icon: AppIcons.dataFor(context, AppIconMeaning.info),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'model-info',
             label: 'Datos del modelo',
-            icon: AppIcons.data(AppIconMeaning.modelDetails),
+            icon: AppIcons.dataFor(context, AppIconMeaning.modelDetails),
             enabled: canRotate,
             onTap: _showModelInfo,
           ),
@@ -1212,17 +1356,32 @@ class _ViewerScreenState extends State<ViewerScreen>
       _ViewerMenuGroup(
         id: 'capture',
         label: 'Captura',
-        icon: AppIcons.data(AppIconMeaning.capture),
+        icon: AppIcons.dataFor(context, AppIconMeaning.capture),
         actions: <_ViewerMenuAction>[
           _ViewerMenuAction(
             id: 'capture-model',
             label: 'Captura',
-            icon: AppIcons.data(AppIconMeaning.screenshot),
+            icon: AppIcons.dataFor(context, AppIconMeaning.screenshot),
             enabled: canRotate,
             onTap: _captureScreenshot,
           ),
         ],
       ),
+      if (AppSettings.instance.developerToolsEnabled)
+        _ViewerMenuGroup(
+          id: 'developer',
+          label: 'Desarrollador',
+          icon: AppIcons.dataFor(context, AppIconMeaning.developer),
+          actions: <_ViewerMenuAction>[
+            _ViewerMenuAction(
+              id: 'developer-diagnostics',
+              label: 'Diagnóstico de rendimiento',
+              icon: AppIcons.dataFor(context, AppIconMeaning.diagnostics),
+              enabled: canProbe,
+              onTap: _toggleDiagnostics,
+            ),
+          ],
+        ),
     ];
   }
 
@@ -1564,6 +1723,14 @@ class _ViewerScreenState extends State<ViewerScreen>
                   onCameraMoved: _markViewFree,
                   onCameraReset: _markViewIsometric,
                   borderRadius: 0,
+                    msaaEnabled: AppSettings.instance.msaaEnabled,
+                    invertZoom: AppSettings.instance.invertZoom,
+                    invertVerticalRotation:
+                      AppSettings.instance.invertVerticalRotation,
+                    rotationSensitivity:
+                      AppSettings.instance.rotationSensitivity,
+                    zoomToFocalPoint:
+                      AppSettings.instance.zoomToFocalPoint,
                   clearColor: _clearColorForScene(context),
                   backgroundColor: _sceneSettings.background.color,
                 ),
@@ -1581,9 +1748,9 @@ class _ViewerScreenState extends State<ViewerScreen>
                   final bool canProbe = _controller.hasViewer;
                   final bool isDark =
                       Theme.of(context).brightness == Brightness.dark;
-                  final AppPalette palette = isDark
-                      ? AppColors.dark
-                      : AppColors.light;
+                    final AppPalette palette = AppPalette.of(context);
+                      final AppThemePack activeThemePack =
+                        AppThemePack.of(context);
                   final ViewerAnimationInfo? animation =
                       _controller.animationInfo;
                   final bool showAnimationBar =
@@ -1620,7 +1787,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                 horizontal: AppSpacing.lg,
                               ),
                               child: GlassPanel(
-                                blur: false,
+
                                 opacity: ViewerControlContrast.panelOpacity,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: AppSpacing.lg,
@@ -1629,13 +1796,20 @@ class _ViewerScreenState extends State<ViewerScreen>
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: <Widget>[
-                                    const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
+                                    if (activeThemePack.loadingStyle ==
+                                        'arcadeDots')
+                                      ArcadeLoader(
+                                        reduceMotion:
+                                            AppSettings.instance.reduceMotion,
+                                      )
+                                    else
+                                      const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
                                       ),
-                                    ),
                                     const SizedBox(width: AppSpacing.md),
                                     Flexible(
                                       child: Text(
@@ -1749,7 +1923,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                               children: <Widget>[
                                                 _CircleControl(
                                                   tooltip: 'Atrás',
-                                                  icon: AppIcons.data(
+                                                  icon: AppIcons.dataFor(context,
                                                     AppIconMeaning.back,
                                                   ),
                                                   palette: palette,
@@ -1768,7 +1942,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                                   .opaque,
                                                           onTap: _closeMenu,
                                                           child: GlassPanel(
-                                                            blur: false,
+
                                                             opacity:
                                                                 ViewerControlContrast
                                                                     .panelOpacity,
@@ -1987,11 +2161,11 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                       ? 'Cerrar diagnóstico'
                                                       : 'Diagnóstico',
                                                   icon: _showDiagnostics
-                                                      ? AppIcons.data(
+                                                      ? AppIcons.dataFor(context,
                                                           AppIconMeaning
                                                               .diagnosticsClose,
                                                         )
-                                                      : AppIcons.data(
+                                                      : AppIcons.dataFor(context,
                                                           AppIconMeaning
                                                               .diagnostics,
                                                         ),
@@ -2042,6 +2216,10 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                                 _captureSaveMs,
                                                             captureTotalMs:
                                                                 _captureTotalMs,
+                                                            includePerformance:
+                                                              AppSettings
+                                                                .instance
+                                                                .developerToolsEnabled,
                                                             palette: palette,
                                                             maxHeight:
                                                                 constraints
@@ -2180,7 +2358,7 @@ class _ViewerScreenState extends State<ViewerScreen>
                     child: _captureSaving
                         ? GlassPanel(
                             key: const ValueKey<String>('capture-saving'),
-                            blur: false,
+
                             opacity: 0.88,
                             padding: const EdgeInsets.symmetric(
                               horizontal: AppSpacing.lg,
@@ -2224,6 +2402,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   Future<void> _copyDiagnostics() async {
     final String text = _formatDiagnostics(
       _controller.diagnostics,
+      includePerformance: AppSettings.instance.developerToolsEnabled,
       probeMessage: _controller.probeMessage,
       thumbnailGenerated: _thumbnailGeneratedCount,
       thumbnailFailed: _thumbnailFailedCount,
@@ -2276,7 +2455,7 @@ class _ErrorCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return GlassPanel(
-      blur: false,
+
       opacity: ViewerControlContrast.panelOpacity,
       padding: const EdgeInsets.all(AppSpacing.xl),
       child: Column(
@@ -2317,14 +2496,14 @@ class _ErrorCard extends StatelessWidget {
           const SizedBox(height: AppSpacing.lg),
           AppButton(
             label: 'Reintentar',
-            icon: AppIcons.data(AppIconMeaning.reload),
+            icon: AppIcons.dataFor(context, AppIconMeaning.reload),
             expand: true,
             onPressed: onRetry,
           ),
           const SizedBox(height: AppSpacing.sm),
           AppButton(
             label: 'Volver',
-            icon: AppIcons.data(AppIconMeaning.back),
+            icon: AppIcons.dataFor(context, AppIconMeaning.back),
             variant: AppButtonVariant.secondary,
             expand: true,
             onPressed: onBack,
@@ -2362,7 +2541,7 @@ class _CircleControl extends StatelessWidget {
       onTap: onPressed,
       child: ExcludeSemantics(
         child: GlassPanel(
-          blur: false,
+
           opacity: ViewerControlContrast.panelOpacity,
           padding: EdgeInsets.zero,
           borderRadius: AppRadius.pill,
@@ -2438,7 +2617,7 @@ class _AnimationBarState extends State<_AnimationBar> {
         );
 
     return GlassPanel(
-      blur: false,
+
       opacity: ViewerControlContrast.panelOpacity,
       borderRadius: AppRadius.md,
       padding: const EdgeInsets.symmetric(
@@ -2460,8 +2639,8 @@ class _AnimationBarState extends State<_AnimationBar> {
                 },
                 icon: Icon(
                   widget.info.isPlaying
-                      ? AppIcons.data(AppIconMeaning.pause)
-                      : AppIcons.data(AppIconMeaning.play),
+                      ? AppIcons.dataFor(context, AppIconMeaning.pause)
+                      : AppIcons.dataFor(context, AppIconMeaning.play),
                 ),
                 color: widget.palette.textPrimary,
                 constraints: const BoxConstraints.tightFor(
@@ -2567,7 +2746,7 @@ class _AnimationBarState extends State<_AnimationBar> {
                   widget.onLoopChanged(!widget.info.loop);
                 },
                 icon: Icon(
-                  AppIcons.data(
+                  AppIcons.dataFor(context,
                     widget.info.loop
                         ? AppIconMeaning.loop
                         : AppIconMeaning.loopOnce,
@@ -2607,35 +2786,25 @@ class _MeasurementPanel extends StatelessWidget {
     required this.onCycleUnit,
   });
 
-  static const List<Color> _lightAxisColors = <Color>[
-    Color(0xFFB3261E),
-    Color(0xFF216E39),
-    Color(0xFF145AA1),
-  ];
-  static const List<Color> _darkAxisColors = <Color>[
-    Color(0xFFFF8A80),
-    Color(0xFF81C995),
-    Color(0xFF86BDFF),
-  ];
-
   final ViewerDiagnostics? diagnostics;
   final MeasurementUnit unit;
   final VoidCallback onCycleUnit;
 
   @override
   Widget build(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final AppPalette palette = isDark ? AppColors.dark : AppColors.light;
-    final List<Color> axisColors = isDark
-        ? _darkAxisColors
-        : _lightAxisColors;
-    final TextStyle measurementStyle = AppType.numeric.copyWith(
+    final AppPalette palette = AppPalette.of(context);
+    final List<Color> axisColors = <Color>[
+      palette.error,
+      palette.success,
+      palette.accent,
+    ];
+    final TextStyle measurementStyle = AppType.numericFor(context).copyWith(
       color: palette.textPrimary,
     );
     return Semantics(
       label: 'Dimensiones del modelo en ${unit.label}',
       child: GlassPanel(
-        blur: false,
+
         opacity: ViewerControlContrast.panelOpacity,
         borderRadius: AppRadius.md,
         padding: const EdgeInsets.symmetric(
@@ -2712,9 +2881,7 @@ class _ViewCycleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final AppPalette palette = Theme.of(context).brightness == Brightness.dark
-        ? AppColors.dark
-        : AppColors.light;
+    final AppPalette palette = AppPalette.of(context);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -2722,7 +2889,7 @@ class _ViewCycleButton extends StatelessWidget {
       onTap: enabled ? onPressed : null,
       child: ExcludeSemantics(
         child: GlassPanel(
-          blur: false,
+
           opacity: ViewerControlContrast.panelOpacity,
           borderRadius: AppRadius.pill,
           padding: EdgeInsets.zero,
@@ -2965,7 +3132,7 @@ class _SpeedDialState extends State<_SpeedDial> {
                 tooltip: widget.expanded
                     ? 'Cerrar herramientas'
                     : 'Herramientas',
-                icon: AppIcons.data(
+                icon: AppIcons.dataFor(context,
                   widget.expanded ? AppIconMeaning.close : AppIconMeaning.add,
                 ),
                 palette: widget.palette,
@@ -3142,7 +3309,7 @@ class _SpeedDialState extends State<_SpeedDial> {
                       : 'Desactivado',
                   child: ExcludeSemantics(
                     child: GlassPanel(
-                      blur: false,
+
                       opacity: ViewerControlContrast.panelOpacity,
                       padding: EdgeInsets.zero,
                       borderRadius: AppRadius.pill,
@@ -3191,6 +3358,7 @@ class _DiagnosticSection {
 
 List<_DiagnosticSection> _diagnosticSections(
   ViewerDiagnostics? data, {
+  bool includePerformance = false,
   String? probeMessage,
   int thumbnailGenerated = 0,
   int thumbnailFailed = 0,
@@ -3207,7 +3375,7 @@ List<_DiagnosticSection> _diagnosticSections(
         'Motor',
         'Escena',
         'Cámara',
-        'Rendimiento',
+        if (includePerformance) 'Rendimiento',
       ])
         _DiagnosticSection(title, const <_DiagnosticRow>[]),
     ];
@@ -3297,7 +3465,8 @@ List<_DiagnosticSection> _diagnosticSections(
       ),
       _DiagnosticRow('Auto-giro', data.autoRotate ? 'activo' : 'apagado'),
     ]),
-    _DiagnosticSection('Rendimiento', <_DiagnosticRow>[
+    if (includePerformance)
+      _DiagnosticSection('Rendimiento', <_DiagnosticRow>[
       _DiagnosticRow(
         'Frames',
         '${data.frames} · true ${data.beginFrameTrue} / '
@@ -3345,12 +3514,13 @@ List<_DiagnosticSection> _diagnosticSections(
         'generadas $thumbnailGenerated · fallidas $thumbnailFailed'
             '${thumbnailLastError == null ? '' : ' · último error: $thumbnailLastError'}',
       ),
-    ]),
+      ]),
   ];
 }
 
 String _formatDiagnostics(
   ViewerDiagnostics? data, {
+  bool includePerformance = false,
   String? probeMessage,
   int thumbnailGenerated = 0,
   int thumbnailFailed = 0,
@@ -3363,6 +3533,7 @@ String _formatDiagnostics(
 }) {
   final List<_DiagnosticSection> sections = _diagnosticSections(
     data,
+    includePerformance: includePerformance,
     probeMessage: probeMessage,
     thumbnailGenerated: thumbnailGenerated,
     thumbnailFailed: thumbnailFailed,
@@ -3399,6 +3570,7 @@ class _DiagnosticsPanel extends StatelessWidget {
     required this.captureEncodeMs,
     required this.captureSaveMs,
     required this.captureTotalMs,
+    required this.includePerformance,
     required this.palette,
     required this.maxHeight,
     required this.onCopy,
@@ -3414,6 +3586,7 @@ class _DiagnosticsPanel extends StatelessWidget {
   final int captureEncodeMs;
   final int captureSaveMs;
   final int captureTotalMs;
+  final bool includePerformance;
   final AppPalette palette;
   final double maxHeight;
   final VoidCallback onCopy;
@@ -3422,6 +3595,7 @@ class _DiagnosticsPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final List<_DiagnosticSection> sections = _diagnosticSections(
       diagnostics,
+      includePerformance: includePerformance,
       probeMessage: probeMessage,
       thumbnailGenerated: thumbnailGenerated,
       thumbnailFailed: thumbnailFailed,
@@ -3445,7 +3619,7 @@ class _DiagnosticsPanel extends StatelessWidget {
         TextStyle(color: palette.textPrimary, fontWeight: FontWeight.w600);
 
     return GlassPanel(
-      blur: false,
+
       opacity: ViewerControlContrast.panelOpacity,
       padding: const EdgeInsets.all(AppSpacing.sm),
       child: ConstrainedBox(
@@ -3647,7 +3821,7 @@ class _LightingSheetState extends State<_LightingSheet> {
   Widget build(BuildContext context) {
     return _SceneSheetFrame(
       title: 'Luz',
-      icon: AppIcons.data(AppIconMeaning.light),
+      icon: AppIcons.dataFor(context, AppIconMeaning.light),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -3773,7 +3947,7 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
   Widget build(BuildContext context) {
     return _SceneSheetFrame(
       title: 'Fondo',
-      icon: AppIcons.data(AppIconMeaning.background),
+      icon: AppIcons.dataFor(context, AppIconMeaning.background),
       child: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.sm,
@@ -3819,9 +3993,7 @@ class _BackgroundSwatch extends StatelessWidget {
         color: color,
         gradient: color == null
             ? LinearGradient(
-                colors: (Theme.of(context).brightness == Brightness.dark
-                    ? AppColors.dark
-                    : AppColors.light).canvasGradient,
+                colors: AppPalette.of(context).canvasGradient,
               )
             : null,
         border: Border.all(
@@ -3868,7 +4040,7 @@ class _VisualizationSheetState extends State<_VisualizationSheet> {
   Widget build(BuildContext context) {
     return _SceneSheetFrame(
       title: 'Visualización',
-      icon: AppIcons.data(AppIconMeaning.visualization),
+      icon: AppIcons.dataFor(context, AppIconMeaning.visualization),
       child: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.sm,

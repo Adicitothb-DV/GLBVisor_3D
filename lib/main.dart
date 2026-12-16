@@ -8,9 +8,13 @@ import 'app/file_open_coordinator.dart';
 import 'app/routes.dart';
 import 'core/system/system_ui.dart';
 import 'core/theme/app_theme.dart';
+import 'core/settings/app_settings.dart';
+import 'core/theme/app_theme_pack.dart';
+import 'core/theme/app_motion.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppSettings.instance.load();
   LicenseRegistry.addLicense(() async* {
     yield const LicenseEntryWithLineBreaks(
       <String>['phosphoricons_flutter'],
@@ -60,6 +64,26 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.''',
     );
+    yield LicenseEntryWithLineBreaks(
+      <String>['Inter'],
+      await rootBundle.loadString('assets/fonts/Inter-OFL.txt'),
+    );
+    yield LicenseEntryWithLineBreaks(
+      <String>['DM Serif Display'],
+      await rootBundle.loadString('assets/fonts/DMSerifDisplay-OFL.txt'),
+    );
+    yield LicenseEntryWithLineBreaks(
+      <String>['Silkscreen'],
+      await rootBundle.loadString('assets/fonts/Silkscreen-OFL.txt'),
+    );
+    yield LicenseEntryWithLineBreaks(
+      <String>['Google Filament 1.81.2'],
+      await rootBundle.loadString('assets/licenses/Filament-Apache-2.0.txt'),
+    );
+    yield LicenseEntryWithLineBreaks(
+      <String>['Khronos glTF Sample Asset: Duck'],
+      await rootBundle.loadString('assets/licenses/Model-SCEA.txt'),
+    );
   });
   await AppSystemUi.enableEdgeToEdge();
   runApp(const GlbVisorApp());
@@ -72,24 +96,48 @@ class GlbVisorApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'GLBVisor',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: ThemeMode.system,
-      initialRoute: AppRoutes.home,
-      onGenerateRoute: AppRoutes.onGenerateRoute,
-      navigatorKey: appNavigatorKey,
-      navigatorObservers: <NavigatorObserver>[
-        appRouteObserver,
-        appTopRouteObserver,
-      ],
+    return AnimatedBuilder(
+      animation: AppSettings.instance,
       builder: (BuildContext context, Widget? child) {
-        // Aplica el color de iconos de las barras segun el tema activo.
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: AppSystemUi.styleFor(Theme.of(context).brightness),
-          child: child ?? const SizedBox.shrink(),
+        final AppSettings settings = AppSettings.instance;
+        final AppThemePack pack = settings.themePack;
+        return MaterialApp(
+          title: 'GLBVisor',
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.forPack(
+            settings.themePack,
+            Brightness.light,
+            accent: settings.accentColor,
+          ),
+          darkTheme: AppTheme.forPack(
+            settings.themePack,
+            Brightness.dark,
+            accent: settings.accentColor,
+          ),
+          themeMode: settings.themeMode,
+          themeAnimationDuration: settings.reduceMotion
+              ? Duration.zero
+              : Duration(
+                milliseconds:
+                  (300 * pack.motion.durationMultiplier).round(),
+              ),
+            themeAnimationCurve:
+              pack.motion.curveFamily == AppCurveFamily.stepped
+              ? AppCurves.stepped
+              : Curves.easeInOut,
+          initialRoute: AppRoutes.home,
+          onGenerateRoute: AppRoutes.onGenerateRoute,
+          navigatorKey: appNavigatorKey,
+          navigatorObservers: <NavigatorObserver>[
+            appRouteObserver,
+            appTopRouteObserver,
+          ],
+          builder: (BuildContext context, Widget? child) {
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value: AppSystemUi.styleFor(Theme.of(context).brightness),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
         );
       },
     );
