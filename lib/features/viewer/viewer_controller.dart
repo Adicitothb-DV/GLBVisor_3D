@@ -559,7 +559,7 @@ class ViewerController extends ChangeNotifier {
       }
       _selectedPiece = info;
       _notify();
-      if (shouldReframe) return focusPiece(id);
+      if (shouldReframe) return await focusPiece(id);
       return true;
     } on FilamentException catch (error) {
       if (_disposed ||

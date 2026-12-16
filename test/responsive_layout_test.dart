@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glbvisor/app/routes.dart';
 import 'package:glbvisor/core/theme/app_theme.dart';
-import 'package:glbvisor/features/home/home_screen.dart';
 import 'package:glbvisor/main.dart';
 import 'package:material_ui/material_ui.dart';
 

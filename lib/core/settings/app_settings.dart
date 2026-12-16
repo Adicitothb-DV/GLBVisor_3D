@@ -1,11 +1,14 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Color, ThemeMode;
+import 'package:material_ui/material_ui.dart' show Color, ThemeMode;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme/app_theme_pack.dart';
 
 class AppSettings extends ChangeNotifier {
-  AppSettings({SharedPreferences? preferences}) : _preferences = preferences;
+  AppSettings({SharedPreferences? preferences})
+    : this._internal(preferences);
+
+  AppSettings._internal(this._preferences);
 
   static final AppSettings instance = AppSettings();
 
@@ -97,10 +100,10 @@ class AppSettings extends ChangeNotifier {
         'dark' => ThemeMode.dark,
         _ => ThemeMode.system,
       };
-        final int? accentArgb = _int(preferences, accentColorKey);
-        _accentArgb = accentArgb != null &&
-            accentArgb >= 0 &&
-            accentArgb <= 0xFFFFFFFF
+      final int? accentArgb = _int(preferences, accentColorKey);
+      _accentArgb = accentArgb != null &&
+              accentArgb >= 0 &&
+              accentArgb <= 0xFFFFFFFF
           ? accentArgb
           : null;
       _reduceMotion = _bool(preferences, reduceMotionKey) ?? false;

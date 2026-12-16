@@ -103,7 +103,7 @@ abstract final class AppTheme {
         elevation: 0,
         showDragHandle: true,
         dragHandleColor: p.border,
-        shape: const RoundedRectangleBorder(
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(pack.shape.largeRadius),
           ),

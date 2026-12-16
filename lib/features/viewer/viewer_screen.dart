@@ -15,9 +15,11 @@ import '../../features/home/data/recent_file.dart';
 import '../../features/home/data/recents_controller.dart';
 import '../../core/icons/app_icons.dart';
 import '../../core/settings/app_settings.dart';
+import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_motion.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/app_theme_pack.dart';
 import '../../core/widgets/app_button.dart';
 import '../../core/widgets/app_safe_area.dart';
 import '../../core/widgets/glass_panel.dart';
@@ -431,6 +433,7 @@ class _ViewerScreenState extends State<ViewerScreen>
         });
         if (force && _controller.hasViewer) {
           await _applyLightingSettings();
+          if (!mounted) return;
           await _controller.setClearColor(_clearColorForScene(context));
         }
       } else {
@@ -660,6 +663,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   Future<void> _applySceneSettingsToViewer() async {
+    final Color clearColor = _clearColorForScene(context);
     final bool qualityApplied = await _controller.setQualityPreset(
       _qualityPreset.id,
     );
@@ -686,7 +690,7 @@ class _ViewerScreenState extends State<ViewerScreen>
         _controller.probeMessage ?? 'No se pudo aplicar la iluminación.',
       );
     }
-    await _controller.setClearColor(_clearColorForScene(context));
+    await _controller.setClearColor(clearColor);
   }
 
   Future<void> _applyQualityPreference(String preset) async {
@@ -1214,7 +1218,6 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   static Color _themeBackground(BuildContext context) {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     return AppPalette.of(context).background;
   }
 
@@ -1554,7 +1557,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     final Stopwatch encoding = Stopwatch()..start();
     try {
       if (thumbnailSize != null) {
-        return _encodeThumbnail(image, thumbnailSize);
+        return await _encodeThumbnail(image, thumbnailSize);
       }
       final ByteData? data = await image.toByteData(
         format: ui.ImageByteFormat.png,
@@ -1573,6 +1576,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   Future<ui.Image> _captureRenderedImage({
     int? maxPixelDimension,
   }) async {
+    final double devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     final Stopwatch frameWait = Stopwatch()..start();
     CapturedFrame? nativeFrame;
     Exception? nativeCaptureError;
@@ -1608,7 +1612,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     }
 
     final double pixelRatio = capturePixelRatio(
-      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+      devicePixelRatio: devicePixelRatio,
       logicalWidth: renderObject.size.width,
       logicalHeight: renderObject.size.height,
       maxPixelDimension: maxPixelDimension,
@@ -1746,11 +1750,9 @@ class _ViewerScreenState extends State<ViewerScreen>
                   final bool canRotate =
                       _controller.status == ViewerStatus.ready;
                   final bool canProbe = _controller.hasViewer;
-                  final bool isDark =
-                      Theme.of(context).brightness == Brightness.dark;
-                    final AppPalette palette = AppPalette.of(context);
-                      final AppThemePack activeThemePack =
-                        AppThemePack.of(context);
+                  final AppPalette palette = AppPalette.of(context);
+                  final AppThemePack activeThemePack =
+                      AppThemePack.of(context);
                   final ViewerAnimationInfo? animation =
                       _controller.animationInfo;
                   final bool showAnimationBar =

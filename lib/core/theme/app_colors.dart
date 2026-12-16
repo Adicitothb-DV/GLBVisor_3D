@@ -35,6 +35,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
   /// Fondo del lienzo 3D: degradado muy sutil, nunca plano saturado.
   final List<Color> canvasGradient;
 
+  @override
   AppPalette copyWith({
     Color? background,
     Color? surface,

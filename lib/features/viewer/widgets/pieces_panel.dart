@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/scheduler.dart' show TickerCanceled;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/icons/app_icons.dart';
@@ -302,7 +301,6 @@ class _PiecesPanelState extends State<PiecesPanel> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final bool isDark = theme.brightness == Brightness.dark;
     final AppPalette palette = AppPalette.of(context);
     final PieceInfo? isolated = !widget.snapshot.isolationActive ||
             widget.snapshot.isolatedPieceId == null

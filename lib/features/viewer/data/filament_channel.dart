@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/services.dart';
 
 import 'picked_file.dart';
@@ -452,7 +450,7 @@ class FilamentChannel {
   Future<ViewerLoadResult> loadModelUri(String uri, {String? name}) async {
     final Object? result = await _invokeRaw('loadModelUri', <String, Object?>{
       'uri': uri,
-      if (name != null) 'name': name,
+      'name': ?name,
     });
     try {
       return ViewerLoadResult.fromValue(result);

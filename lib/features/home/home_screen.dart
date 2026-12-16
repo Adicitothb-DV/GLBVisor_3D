@@ -285,7 +285,6 @@ class _RecentSection extends StatelessWidget {
       listenable: _controller,
       builder: (BuildContext context, Widget? _) {
         final ThemeData theme = Theme.of(context);
-        final bool isDark = theme.brightness == Brightness.dark;
         final AppPalette palette = AppPalette.of(context);
         final List<RecentFile> entries = _controller.entries;
 
@@ -421,7 +420,6 @@ class _RecentCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final bool isDark = theme.brightness == Brightness.dark;
     final AppPalette palette = AppPalette.of(context);
     final bool available = _controller.isAvailable(file);
 
