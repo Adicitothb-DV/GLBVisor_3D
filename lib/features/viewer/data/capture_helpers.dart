@@ -157,12 +157,75 @@ double capturePixelRatio({
 
 bool shouldGenerateThumbnail({
   required bool modelReady,
-  required int renderedFrames,
   required bool hasThumbnail,
   required bool alreadyGenerating,
 }) {
-  return modelReady &&
-      renderedFrames > 0 &&
-      !hasThumbnail &&
-      !alreadyGenerating;
+  return modelReady && !hasThumbnail && !alreadyGenerating;
+}
+
+bool shouldRetryThumbnail(int attempts) => attempts < 2;
+
+enum CapturePhase {
+  idle,
+  waitingForFrame,
+  capturing,
+  success,
+  error,
+}
+
+class CaptureRequestState {
+  CaptureRequestState({this.phase = CapturePhase.idle, this.attemptCount = 0});
+
+  final CapturePhase phase;
+  final int attemptCount;
+  int elapsedMilliseconds = 0;
+
+  CaptureRequestState requestFrame() {
+    final CaptureRequestState next = CaptureRequestState(
+      phase: CapturePhase.waitingForFrame,
+      attemptCount: attemptCount,
+    );
+    next.elapsedMilliseconds = elapsedMilliseconds;
+    return next;
+  }
+
+  CaptureRequestState frameCompleted() {
+    if (phase != CapturePhase.waitingForFrame) return this;
+    final CaptureRequestState next = CaptureRequestState(
+      phase: CapturePhase.capturing,
+      attemptCount: attemptCount,
+    );
+    next.elapsedMilliseconds = elapsedMilliseconds;
+    return next;
+  }
+
+  CaptureRequestState captureSucceeded() {
+    final CaptureRequestState next = CaptureRequestState(
+      phase: CapturePhase.success,
+      attemptCount: attemptCount,
+    );
+    next.elapsedMilliseconds = elapsedMilliseconds;
+    return next;
+  }
+
+  CaptureRequestState captureFailed({required bool allowRetry}) {
+    final CaptureRequestState next;
+    if (allowRetry && attemptCount == 0) {
+      next = CaptureRequestState(
+        phase: CapturePhase.waitingForFrame,
+        attemptCount: attemptCount + 1,
+      );
+    } else {
+      next = CaptureRequestState(
+        phase: CapturePhase.error,
+        attemptCount: attemptCount + 1,
+      );
+    }
+    next.elapsedMilliseconds = elapsedMilliseconds;
+    return next;
+  }
+
+  void advanceFakeClock(Duration duration) {
+    elapsedMilliseconds += duration.inMilliseconds;
+  }
 }

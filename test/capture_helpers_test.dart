@@ -52,26 +52,46 @@ void main() {
     },
   );
 
-  test('thumbnail waits for ready model and a rendered frame, only once', () {
+  test('capture state machine completes and retries once without sleeping', () {
+    var state = CaptureRequestState();
+    state.advanceFakeClock(const Duration(milliseconds: 10));
+    state = state.requestFrame();
+    expect(state.phase, CapturePhase.waitingForFrame);
+    state.advanceFakeClock(const Duration(milliseconds: 20));
+    state = state.frameCompleted();
+    expect(state.phase, CapturePhase.capturing);
+    expect(state.elapsedMilliseconds, 30);
+    state = state.captureSucceeded();
+    expect(state.phase, CapturePhase.success);
+
+    state = CaptureRequestState().requestFrame().frameCompleted();
+    state = state.captureFailed(allowRetry: true);
+    expect(state.phase, CapturePhase.waitingForFrame);
+    expect(state.attemptCount, 1);
+    state = state.frameCompleted().captureFailed(allowRetry: true);
+    expect(state.phase, CapturePhase.error);
+  });
+
+  test('thumbnail policy generates once and retries only one time', () {
     bool shouldGenerate({
       bool ready = true,
-      int frames = 1,
       bool hasThumbnail = false,
       bool generating = false,
     }) {
       return shouldGenerateThumbnail(
         modelReady: ready,
-        renderedFrames: frames,
         hasThumbnail: hasThumbnail,
         alreadyGenerating: generating,
       );
     }
 
     expect(shouldGenerate(ready: false), isFalse);
-    expect(shouldGenerate(frames: 0), isFalse);
     expect(shouldGenerate(hasThumbnail: true), isFalse);
     expect(shouldGenerate(generating: true), isFalse);
     expect(shouldGenerate(), isTrue);
+    expect(shouldRetryThumbnail(0), isTrue);
+    expect(shouldRetryThumbnail(1), isTrue);
+    expect(shouldRetryThumbnail(2), isFalse);
   });
 
   test('Texture presence can be checked and native pixels composited', () {

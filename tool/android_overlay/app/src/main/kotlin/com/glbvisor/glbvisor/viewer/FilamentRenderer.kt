@@ -182,6 +182,7 @@ internal class FilamentRenderer(
     private var qualityMotionActive = false
     private var supportedMsaa = false
     private var appliedQualityLevel: QualityLevel? = null
+    private var captureFullQuality = false
 
     private var frames = 0L
     private var beginFrameTrue = 0L
@@ -394,6 +395,11 @@ internal class FilamentRenderer(
     fun onSurfaceDestroyed() {
         choreographer.removeFrameCallback(frameCallback)
         frameScheduled = false
+        capturePending?.invoke(null, IllegalStateException("La superficie del visor dejó de estar disponible."))
+        capturePending = null
+        captureCompletion.getAndSet(null)
+            ?.invoke(null, IllegalStateException("La superficie del visor dejó de estar disponible."))
+        captureFullQuality = false
         lastFrameNanos = 0L
         lastPerformanceFrameNanos = 0L
         cameraGestureActive = false
@@ -651,8 +657,17 @@ internal class FilamentRenderer(
 
     /** Captura el siguiente frame dentro del ciclo beginFrame/endFrame. */
     fun capturePixels(callback: (CapturedPixels?, Throwable?) -> Unit) {
-        if (swapChain == null) {
+        if (destroyed || !renderingEnabled) {
+            callback(null, IllegalStateException("El visor está oculto o cerrado."))
+            return
+        }
+        val sc = swapChain
+        if (sc == null || activeSurface == null) {
             callback(null, IllegalStateException("La superficie del visor no está lista."))
+            return
+        }
+        if (width <= 0 || height <= 0) {
+            callback(null, IllegalStateException("La superficie del visor tiene tamaño cero."))
             return
         }
         if (capturePending != null || captureCompletion.get() != null) {
@@ -660,6 +675,8 @@ internal class FilamentRenderer(
             return
         }
         capturePending = callback
+        captureFullQuality = true
+        applyQuality(System.nanoTime())
         requestRender()
     }
 
@@ -1035,6 +1052,9 @@ internal class FilamentRenderer(
                     readCurrentPixels(callback)
                 } catch (error: Throwable) {
                     callback(null, error)
+                } finally {
+                    captureFullQuality = false
+                    applyQuality(System.nanoTime())
                 }
             }
         } catch (error: Throwable) {
@@ -1349,7 +1369,7 @@ internal class FilamentRenderer(
     }
 
     private fun applyQuality(nowNanos: Long) {
-        val level = qualityPolicy.currentLevel(nowNanos)
+        val level = if (captureFullQuality) QualityLevel.HIGH else qualityPolicy.currentLevel(nowNanos)
         if (appliedQualityLevel == level) return
         view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
             enabled = true

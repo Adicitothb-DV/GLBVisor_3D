@@ -152,6 +152,16 @@ class RecentsController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> clearThumbnailPath(String uri) async {
+    final RecentFile? existing = _entryForUri(uri);
+    if (existing == null || existing.thumbnailPath == null) return;
+    final List<RecentFile> before = List<RecentFile>.from(_store.entries);
+    await _store.add(existing.withoutThumbnail());
+    await _deleteDiscardedThumbnails(before);
+    await _releaseDiscardedUris();
+    _notify();
+  }
+
   Future<void> addRecent(RecentFile file) => add(file);
   Future<void> upsert(RecentFile file) => add(file);
   Future<void> record(RecentFile file) => add(file);

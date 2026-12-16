@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -75,6 +76,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   bool _refreshingDiagnostics = false;
   bool _refreshingAnimationInfo = false;
   bool _captureFlash = false;
+  bool _captureInProgress = false;
   bool _thumbnailGenerating = false;
   bool _boundsEnabled = false;
   bool _measurementUnitTouched = false;
@@ -90,11 +92,19 @@ class _ViewerScreenState extends State<ViewerScreen>
   String? _activeMenuGroup;
   Timer? _diagnosticsTimer;
   Timer? _animationInfoTimer;
-  Timer? _thumbnailWaitTimer;
   Timer? _captureFlashTimer;
+  Timer? _captureSavingTimer;
   Future<void>? _recentRecordFuture;
   int _thumbnailGeneration = -1;
-  int _thumbnailPolls = 0;
+  int _thumbnailAttempts = 0;
+  int _thumbnailGeneratedCount = 0;
+  int _thumbnailFailedCount = 0;
+  String? _thumbnailLastError;
+  int _captureFrameWaitMs = 0;
+  int _captureReadToImageMs = 0;
+  int _captureEncodeMs = 0;
+  int _captureSaveMs = 0;
+  int _captureTotalMs = 0;
   int _lastAnimationLoadGeneration = -1;
   int _requestedAnimationLoadGeneration = -1;
   int _requestedPieceLoadGeneration = -1;
@@ -175,10 +185,10 @@ class _ViewerScreenState extends State<ViewerScreen>
       _diagnosticsTimer = null;
       _animationInfoTimer?.cancel();
       _animationInfoTimer = null;
-      _thumbnailWaitTimer?.cancel();
-      _thumbnailWaitTimer = null;
       _captureFlashTimer?.cancel();
       _captureFlashTimer = null;
+      _captureSavingTimer?.cancel();
+      _captureSavingTimer = null;
       _captureFlash = false;
       _menuAnimation.stop();
       _actionsAnimation.stop();
@@ -203,8 +213,8 @@ class _ViewerScreenState extends State<ViewerScreen>
     unregisterActiveViewer(_replaceSource);
     _diagnosticsTimer?.cancel();
     _animationInfoTimer?.cancel();
-    _thumbnailWaitTimer?.cancel();
     _captureFlashTimer?.cancel();
+    _captureSavingTimer?.cancel();
     _menuAnimation.dispose();
     _actionsAnimation.dispose();
     _controller.dispose();
@@ -231,9 +241,7 @@ class _ViewerScreenState extends State<ViewerScreen>
   void _maybeGenerateThumbnail() {
     final int generation = _controller.loadGeneration;
     if (_thumbnailGeneration != generation) {
-      _thumbnailWaitTimer?.cancel();
-      _thumbnailWaitTimer = null;
-      _thumbnailPolls = 0;
+      _thumbnailAttempts = 0;
       _thumbnailGenerating = false;
     }
     if (!mounted ||
@@ -259,42 +267,23 @@ class _ViewerScreenState extends State<ViewerScreen>
         break;
       }
     }
-    if (recent?.thumbnailPath != null) {
+    final String? thumbnailPath = recent?.thumbnailPath;
+    if (thumbnailPath != null && File(thumbnailPath).existsSync()) {
       _thumbnailGeneration = generation;
       return;
     }
-    final int frames = _controller.diagnostics?.frames ?? 0;
-    if (frames == 0) {
-      _thumbnailWaitTimer ??= Timer.periodic(
-        const Duration(milliseconds: 400),
-        (Timer timer) {
-          _thumbnailPolls++;
-          unawaited(_controller.refreshDiagnostics());
-          if (_thumbnailPolls >= 30) {
-            timer.cancel();
-            _thumbnailWaitTimer = null;
-            if (mounted && _thumbnailGeneration != generation) {
-              _thumbnailGeneration = generation;
-              _showProbeMessage(
-                'No se pudo generar la miniatura: Filament no completó ningún frame.',
-              );
-            }
-          }
-        },
-      );
-      return;
+    if (thumbnailPath != null) {
+      unawaited(recentsController.clearThumbnailPath(source.uri));
     }
+
     if (!shouldGenerateThumbnail(
       modelReady: _controller.isModelReady,
-      renderedFrames: frames,
       hasThumbnail: false,
       alreadyGenerating: _thumbnailGenerating,
     )) {
       return;
     }
 
-    _thumbnailWaitTimer?.cancel();
-    _thumbnailWaitTimer = null;
     _thumbnailGeneration = generation;
     _thumbnailGenerating = true;
     unawaited(_createThumbnail(source, generation));
@@ -315,31 +304,34 @@ class _ViewerScreenState extends State<ViewerScreen>
           break;
         }
       }
-      if (existing == null || existing.thumbnailPath != null) return;
+      if (existing == null) return;
 
-      String? captureWarning;
-      final Uint8List png = await _capturePng(
-        thumbnailSize: 256,
-        onCaptureWarning: (String warning) => captureWarning = warning,
-      );
+      final Uint8List png = await _capturePng(thumbnailSize: 256);
       if (!mounted || generation != _controller.loadGeneration) return;
       final String path = await _controller.saveThumbnail(
         png: png,
         uri: source.uri,
       );
       await recentsController.setThumbnailPath(source.uri, path);
-      if (captureWarning != null && mounted) {
-        _showProbeMessage(captureWarning!);
-      }
-    } on FilamentException catch (error) {
-      if (mounted && generation == _controller.loadGeneration) {
-        _showProbeMessage('${error.code}: ${error.message}');
-      }
+      _thumbnailGeneratedCount++;
+      _thumbnailAttempts = 0;
     } on Exception catch (error) {
-      if (mounted && generation == _controller.loadGeneration) {
-        _showProbeMessage('No se pudo generar la miniatura: $error');
+      _thumbnailAttempts++;
+      _thumbnailFailedCount++;
+      _thumbnailLastError = '$error';
+      if (_thumbnailAttempts < 2 &&
+          mounted &&
+          generation == _controller.loadGeneration &&
+          _controller.isModelReady) {
+        await Future<void>.delayed(Duration.zero);
+        unawaited(_createThumbnail(source, generation));
+        return;
       }
     } finally {
+      if (generation == _controller.loadGeneration &&
+          _thumbnailAttempts >= 2) {
+        _thumbnailGeneration = generation;
+      }
       if (generation == _controller.loadGeneration) {
         _thumbnailGenerating = false;
       }
@@ -1284,7 +1276,27 @@ class _ViewerScreenState extends State<ViewerScreen>
   }
 
   Future<void> _captureScreenshot() async {
-    if (!_controller.isModelReady) return;
+    if (!_controller.isModelReady || _captureInProgress) return;
+    _captureInProgress = true;
+    final Stopwatch total = Stopwatch()..start();
+    setState(() => _captureFlash = true);
+    unawaited(HapticFeedback.mediumImpact());
+    _captureFlashTimer?.cancel();
+    _captureFlashTimer = Timer(const Duration(milliseconds: 180), () {
+      if (mounted) setState(() => _captureFlash = false);
+    });
+    _captureSavingTimer?.cancel();
+    _captureSavingTimer = Timer(const Duration(seconds: 1), () {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            duration: Duration(seconds: 30),
+            content: Text('Guardando…'),
+          ),
+        );
+    });
     try {
       String? captureWarning;
       final Uint8List png = await _capturePng(
@@ -1295,16 +1307,17 @@ class _ViewerScreenState extends State<ViewerScreen>
         _source.title,
         DateTime.now(),
       );
+      final Stopwatch saving = Stopwatch()..start();
       final ScreenshotReceipt receipt = await _controller.saveScreenshot(
         png: png,
         fileName: fileName,
       );
+      saving.stop();
+      _captureSaveMs = saving.elapsedMilliseconds;
+      total.stop();
+      _captureTotalMs = total.elapsedMilliseconds;
       if (!mounted) return;
-      setState(() => _captureFlash = true);
-      _captureFlashTimer?.cancel();
-      _captureFlashTimer = Timer(const Duration(milliseconds: 180), () {
-        if (mounted) setState(() => _captureFlash = false);
-      });
+      _captureSavingTimer?.cancel();
       ScaffoldMessenger.of(context)
         ..removeCurrentSnackBar()
         ..showSnackBar(
@@ -1335,9 +1348,17 @@ class _ViewerScreenState extends State<ViewerScreen>
           ),
         );
     } on FilamentException catch (error) {
+      total.stop();
+      _captureTotalMs = total.elapsedMilliseconds;
       _showProbeMessage('${error.code}: ${error.message}');
     } on Exception catch (error) {
+      total.stop();
+      _captureTotalMs = total.elapsedMilliseconds;
       _showProbeMessage('No se pudo crear la captura: $error');
+    } finally {
+      _captureInProgress = false;
+      _captureSavingTimer?.cancel();
+      _captureSavingTimer = null;
     }
   }
 
@@ -1384,6 +1405,7 @@ class _ViewerScreenState extends State<ViewerScreen>
       maxPixelDimension: thumbnailSize == null ? null : thumbnailSize * 2,
       onCaptureWarning: onCaptureWarning,
     );
+    final Stopwatch encoding = Stopwatch()..start();
     try {
       if (thumbnailSize != null) {
         return _encodeThumbnail(image, thumbnailSize);
@@ -1394,6 +1416,10 @@ class _ViewerScreenState extends State<ViewerScreen>
       if (data == null) throw StateError('Flutter no pudo codificar el PNG.');
       return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     } finally {
+      encoding.stop();
+      if (thumbnailSize == null) {
+        _captureEncodeMs = encoding.elapsedMilliseconds;
+      }
       image.dispose();
     }
   }
@@ -1402,7 +1428,7 @@ class _ViewerScreenState extends State<ViewerScreen>
     int? maxPixelDimension,
     ValueChanged<String>? onCaptureWarning,
   }) async {
-    await WidgetsBinding.instance.endOfFrame;
+    final Stopwatch frameWait = Stopwatch()..start();
     CapturedFrame? nativeFrame;
     Exception? nativeCaptureError;
     try {
@@ -1410,12 +1436,15 @@ class _ViewerScreenState extends State<ViewerScreen>
     } on Exception catch (error) {
       nativeCaptureError = error;
     }
-    await WidgetsBinding.instance.endOfFrame;
+    frameWait.stop();
+    _captureFrameWaitMs = frameWait.elapsedMilliseconds;
+    final Stopwatch readAndImage = Stopwatch()..start();
     final BuildContext? boundaryContext = _captureBoundaryKey.currentContext;
     final RenderObject? renderObject = boundaryContext?.findRenderObject();
     if (renderObject is! RenderRepaintBoundary ||
         !renderObject.hasSize ||
         renderObject.size.isEmpty) {
+      readAndImage.stop();
       throw StateError('El área del visor todavía no está lista para capturar.');
     }
 
@@ -1428,6 +1457,8 @@ class _ViewerScreenState extends State<ViewerScreen>
     final ui.Image image = await renderObject.toImage(
       pixelRatio: pixelRatio,
     );
+    readAndImage.stop();
+    _captureReadToImageMs = readAndImage.elapsedMilliseconds;
     if (nativeFrame == null) {
       if (nativeCaptureError != null) {
         onCaptureWarning?.call(
@@ -2009,6 +2040,22 @@ class _ViewerScreenState extends State<ViewerScreen>
                                                             probeMessage:
                                                                 _controller
                                                                     .probeMessage,
+                                                            thumbnailGenerated:
+                                                                _thumbnailGeneratedCount,
+                                                            thumbnailFailed:
+                                                                _thumbnailFailedCount,
+                                                            thumbnailLastError:
+                                                                _thumbnailLastError,
+                                                            captureFrameWaitMs:
+                                                                _captureFrameWaitMs,
+                                                            captureReadToImageMs:
+                                                                _captureReadToImageMs,
+                                                            captureEncodeMs:
+                                                                _captureEncodeMs,
+                                                            captureSaveMs:
+                                                                _captureSaveMs,
+                                                            captureTotalMs:
+                                                                _captureTotalMs,
                                                             palette: palette,
                                                             maxHeight:
                                                                 constraints
@@ -2146,6 +2193,14 @@ class _ViewerScreenState extends State<ViewerScreen>
     final String text = _formatDiagnostics(
       _controller.diagnostics,
       probeMessage: _controller.probeMessage,
+      thumbnailGenerated: _thumbnailGeneratedCount,
+      thumbnailFailed: _thumbnailFailedCount,
+      thumbnailLastError: _thumbnailLastError,
+      captureFrameWaitMs: _captureFrameWaitMs,
+      captureReadToImageMs: _captureReadToImageMs,
+      captureEncodeMs: _captureEncodeMs,
+      captureSaveMs: _captureSaveMs,
+      captureTotalMs: _captureTotalMs,
     );
     try {
       await Clipboard.setData(ClipboardData(text: text));
@@ -3105,6 +3160,14 @@ class _DiagnosticSection {
 List<_DiagnosticSection> _diagnosticSections(
   ViewerDiagnostics? data, {
   String? probeMessage,
+  int thumbnailGenerated = 0,
+  int thumbnailFailed = 0,
+  String? thumbnailLastError,
+  int captureFrameWaitMs = 0,
+  int captureReadToImageMs = 0,
+  int captureEncodeMs = 0,
+  int captureSaveMs = 0,
+  int captureTotalMs = 0,
 }) {
   if (data == null) {
     return <_DiagnosticSection>[
@@ -3222,6 +3285,13 @@ List<_DiagnosticSection> _diagnosticSections(
         '${data.modelLoadTimeMs} ms',
       ),
       _DiagnosticRow(
+        'Última captura',
+        'total $captureTotalMs ms = espera frame $captureFrameWaitMs ms'
+            ' / lectura/toImage $captureReadToImageMs ms'
+            ' / codificación $captureEncodeMs ms'
+            ' / guardado $captureSaveMs ms',
+      ),
+      _DiagnosticRow(
         'Heap nativo aprox.',
         '${(data.nativeHeapAllocatedBytes / (1024 * 1024)).toStringAsFixed(1)} MiB',
       ),
@@ -3238,6 +3308,11 @@ List<_DiagnosticSection> _diagnosticSections(
         '${data.qualityPreset} · escala ${data.qualityScale.toStringAsFixed(2)}'
             '${data.heavyModel ? ' · modelo pesado' : ''}',
       ),
+      _DiagnosticRow(
+        'Miniaturas',
+        'generadas $thumbnailGenerated · fallidas $thumbnailFailed'
+            '${thumbnailLastError == null ? '' : ' · último error: $thumbnailLastError'}',
+      ),
     ]),
   ];
 }
@@ -3245,10 +3320,26 @@ List<_DiagnosticSection> _diagnosticSections(
 String _formatDiagnostics(
   ViewerDiagnostics? data, {
   String? probeMessage,
+  int thumbnailGenerated = 0,
+  int thumbnailFailed = 0,
+  String? thumbnailLastError,
+  int captureFrameWaitMs = 0,
+  int captureReadToImageMs = 0,
+  int captureEncodeMs = 0,
+  int captureSaveMs = 0,
+  int captureTotalMs = 0,
 }) {
   final List<_DiagnosticSection> sections = _diagnosticSections(
     data,
     probeMessage: probeMessage,
+    thumbnailGenerated: thumbnailGenerated,
+    thumbnailFailed: thumbnailFailed,
+    thumbnailLastError: thumbnailLastError,
+    captureFrameWaitMs: captureFrameWaitMs,
+    captureReadToImageMs: captureReadToImageMs,
+    captureEncodeMs: captureEncodeMs,
+    captureSaveMs: captureSaveMs,
+    captureTotalMs: captureTotalMs,
   );
   return <String>[
     'Diagnóstico',
@@ -3268,6 +3359,14 @@ class _DiagnosticsPanel extends StatelessWidget {
   const _DiagnosticsPanel({
     required this.diagnostics,
     required this.probeMessage,
+    required this.thumbnailGenerated,
+    required this.thumbnailFailed,
+    required this.thumbnailLastError,
+    required this.captureFrameWaitMs,
+    required this.captureReadToImageMs,
+    required this.captureEncodeMs,
+    required this.captureSaveMs,
+    required this.captureTotalMs,
     required this.palette,
     required this.maxHeight,
     required this.onCopy,
@@ -3275,6 +3374,14 @@ class _DiagnosticsPanel extends StatelessWidget {
 
   final ViewerDiagnostics? diagnostics;
   final String? probeMessage;
+  final int thumbnailGenerated;
+  final int thumbnailFailed;
+  final String? thumbnailLastError;
+  final int captureFrameWaitMs;
+  final int captureReadToImageMs;
+  final int captureEncodeMs;
+  final int captureSaveMs;
+  final int captureTotalMs;
   final AppPalette palette;
   final double maxHeight;
   final VoidCallback onCopy;
@@ -3284,6 +3391,14 @@ class _DiagnosticsPanel extends StatelessWidget {
     final List<_DiagnosticSection> sections = _diagnosticSections(
       diagnostics,
       probeMessage: probeMessage,
+      thumbnailGenerated: thumbnailGenerated,
+      thumbnailFailed: thumbnailFailed,
+      thumbnailLastError: thumbnailLastError,
+      captureFrameWaitMs: captureFrameWaitMs,
+      captureReadToImageMs: captureReadToImageMs,
+      captureEncodeMs: captureEncodeMs,
+      captureSaveMs: captureSaveMs,
+      captureTotalMs: captureTotalMs,
     );
     final TextStyle labelStyle =
         Theme.of(context).textTheme.bodySmall?.copyWith(
